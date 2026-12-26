@@ -78,7 +78,7 @@ test('本地mock数据库fixture在身份验证失败时不授权、不写入、
     }), /IDENTITY_REQUIRED/);
 });
 
-test('fixture中途失败时仅migration清理本轮精确ID并撤销四列INSERT', async () => {
+test('fixture中途失败时仅migration清理本轮精确ID且不变更既有权限', async () => {
     const actual = identities();
     const statements = [];
     const stop = new Error('受控准备失败');
@@ -86,7 +86,10 @@ test('fixture中途失败时仅migration清理本轮精确ID并撤销四列INSER
     const owner = { async query(sql, values) {
         statements.push({ sql, values });
         if (/^SELECT current_database/.test(sql)) return { rows: [actual[0]] };
-        if (/information_schema.column_privileges/.test(sql)) return { rows: [] };
+        if (/information_schema.column_privileges/.test(sql)) {
+            assert.deepEqual(values, [target.runtimeRole, ['logical_model_pk', 'route_snapshot', 'route_snapshot_version', 'route_snapshot_hash']]);
+            return { rows: values[1].map(column_name => ({ column_name, privilege_type: 'INSERT' })) };
+        }
         if (/^SELECT id FROM generation_tasks WHERE owner_id/.test(sql)) return { rows: [], rowCount: 0 };
         if (/^DELETE FROM logical_models/.test(sql)) return { rows: [], rowCount: 2 };
         return { rows: [], rowCount: 0 };
@@ -108,10 +111,7 @@ test('fixture中途失败时仅migration清理本轮精确ID并撤销四列INSER
     }), error => error === stop);
     assert.equal(statements.filter(entry => /^INSERT INTO logical_models/.test(entry.sql)).length, 2);
     assert.deepEqual(statements.find(entry => /^DELETE FROM logical_models/.test(entry.sql)).values, [models.map(model => model.id)]);
-    assert.equal(statements.find(entry => /^GRANT/.test(entry.sql)).sql,
-        `GRANT INSERT(logical_model_pk,route_snapshot,route_snapshot_version,route_snapshot_hash) ON generation_tasks TO "${target.runtimeRole}"`);
-    assert.equal(statements.at(-1).sql,
-        `REVOKE INSERT(logical_model_pk,route_snapshot,route_snapshot_version,route_snapshot_hash) ON generation_tasks FROM "${target.runtimeRole}"`);
+    assert.equal(statements.some(entry => /^(GRANT|REVOKE)\b/.test(entry.sql)), false, '夹具不得改现有运行权限');
     for (const entry of statements.filter(entry => /^DELETE FROM (generation_tasks|provider_calls)/.test(entry.sql))) {
         assert.match(entry.sql, /(?:id|task_id)=ANY\(\$1::uuid\[\]\)/);
         assert.deepEqual(entry.values, [[]]);
@@ -139,9 +139,12 @@ test('本地随机库验收入口缺少管理员变量时不读取.env、不连�
         return localRequire(name);
     };
     sandboxRequire.main = sandboxModule;
+    const allowedKeys = new Set(['ACCEPT_FIXTURES', 'ACCEPT_SKIP_POSTGRES_WORKERS', 'LOCAL_DATABASE_ADMIN_URL']);
+    const readKeys = new Set();
     const sandboxProcess = {
         env: new Proxy({}, { get(_object, key) {
-            assert.equal(key, 'LOCAL_DATABASE_ADMIN_URL', '缺少管理员变量时只检查其存在性');
+            readKeys.add(key);
+            assert.ok(allowedKeys.has(key), '缺少管理员变量时只能读取验收开关和管理员变量');
             return undefined;
         } }),
         loadEnvFile() { assert.fail('禁止加载.env'); },
@@ -151,9 +154,12 @@ test('本地随机库验收入口缺少管理员变量时不读取.env、不连�
         process: sandboxProcess, URL, console: { log(text) { output.push(JSON.parse(text)); }, error() { assert.fail('不应初始化失败'); } },
     }, { filename: script });
     await Promise.resolve();
+    assert.deepEqual(readKeys, allowedKeys);
     assert.equal(sandboxProcess.exitCode, 2);
     assert.equal(reports.at(-1).status, 'blocked');
     assert.equal(reports.at(-1).checks.length, 1);
+    assert.equal(reports.at(-1).checks[0].status, 'blocked');
+    assert.deepEqual(reports.at(-1).created, []);
     assert.equal(output[0].status, 'blocked');
     assert.deepEqual(Array.from(output[0].created), []);
     assert.match(code, /runFixture\('local-mock-route-postgres'/);

@@ -172,7 +172,7 @@ if (process.argv[2] === '--probe') {
     };
     const environment = () => createNextEnvironment(options, process.env);
     const fixture = (files = false) => {
-        assert.ok(fs.statSync(scratchRoot).isDirectory());
+        fs.mkdirSync(scratchRoot, { recursive: true });
         const directory = fs.mkdtempSync(path.join(scratchRoot, 'local-next-env-test-'));
         if (files) writeSyntheticFiles(directory, 'first');
         return directory;
@@ -212,6 +212,21 @@ if (process.argv[2] === '--probe') {
         const result = run('fork', fixture(true));
         assert.equal(result.inherited.reads, 0);
         assert.equal(result.formattedChild.reads, 0);
+    });
+
+    test('受控 Next 子进程启动时记录实际 V8 堆上限且不泄露环境值', () => {
+        const env = createNextEnvironment({
+            ...options,
+            controlledOwnerId: '55555555-5555-4555-8555-555555555555',
+            controlledTaskType: 'image.edit',
+        }, { PAINTTRACK_CONTROLLED_IMAGE_PASSWORD: 'synthetic-secret' });
+        const result = spawnSync(process.execPath, ['-e', ''], {
+            cwd: root, env, encoding: 'utf8', timeout: 20000,
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, /LOCAL_NODE_HEAP_DIAGNOSTIC role=node-child .*heapLimitMb=\d+ maxOldSpaceOptionMb=3072 node=v\d+\.\d+\.\d+ arch=x64/);
+        assert.equal(result.stderr.includes('synthetic-secret'), false);
     });
 
     test('preload 缺失或 exports 安装失败时拒绝启动主脚本', () => {

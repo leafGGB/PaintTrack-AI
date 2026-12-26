@@ -2,8 +2,6 @@
 
 const assert = require('node:assert/strict');
 const { randomUUID, randomBytes, createHash } = require('node:crypto');
-const { mkdtemp } = require('node:fs/promises');
-const path = require('node:path');
 const { drizzle } = require('drizzle-orm/node-postgres');
 const { hashPassword } = require('../../lib/server/registration');
 const { createAuthorizationHandler } = require('../../lib/server/authorizationHttp');
@@ -66,7 +64,7 @@ async function readIdentity(client) {
     return result.rows[0];
 }
 
-async function checkControlledImage({ owner, webPool, workerUrl, storageParent, record }) {
+async function checkControlledImage({ owner, webPool, workerUrl, record }) {
     const accounts = Array.from({ length: 2 }, () => ({ id: randomUUID(), email: `controlled-${randomUUID()}@example.test` }));
     const password = `Synthetic-${randomBytes(18).toString('hex')}`;
     const hash = await hashPassword(password);
@@ -76,18 +74,18 @@ async function checkControlledImage({ owner, webPool, workerUrl, storageParent, 
     const modelId = 'acceptance-controlled-image';
     const pk = randomUUID();
     await owner.query(`INSERT INTO logical_models (id,logical_model_id,display_name,media_type,supported_operations,enabled)
-        VALUES ($1,$2,'Controlled acceptance fixture','image','["image.generate"]'::jsonb,false)`, [pk, modelId]);
+        VALUES ($1,$2,'Controlled acceptance fixture','image','["image.generate","image.edit"]'::jsonb,false)`, [pk, modelId]);
     const descriptor = { providerInstanceId: 'acceptance-controlled', credentialRef: 'fixture-ref', credentialVersion: 1,
         adapterType: 'myvigna-image', baseUrl: 'https://provider.example.test/v1', upstreamModel: 'gpt-image-2' };
     const model = { id: pk, logicalModelId: modelId, enabled: true, mediaType: 'image', catalogVersion: 1,
-        supportedOperations: ['image.generate'], bindings: [{ id: 'fixture-binding', enabled: true, isPrimary: true, bindingVersion: 1,
+        supportedOperations: ['image.generate', 'image.edit'], bindings: [{ id: 'fixture-binding', enabled: true, isPrimary: true, bindingVersion: 1,
             providerInstance: { id: descriptor.providerInstanceId, enabled: true, configVersion: 1, credentialVersion: 1, adapterType: descriptor.adapterType },
             providerModel: { id: 'fixture-upstream-model', enabled: true, validationState: 'verified', mediaType: 'image',
-                upstreamModelName: descriptor.upstreamModel, capabilities: { operations: ['image.generate'] },
+                upstreamModelName: descriptor.upstreamModel, capabilities: { operations: ['image.generate', 'image.edit'], inputAssets: ['source_image'], qualityTiers: ['1k'] },
                 adapterVersion: '1', operationProfile: 'image.generate', requestMappingVersion: 1, responseMappingVersion: 1 },
         }] };
-    const objectStore = createFileObjectStore({ rootDirectory: await mkdtemp(path.join(storageParent, 'controlled-image-')) });
     const png = Buffer.from(syntheticPng, 'base64');
+    const referenceBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(24)]);
     let host;
     let runOnce;
     let completeFixture;
@@ -95,6 +93,7 @@ async function checkControlledImage({ owner, webPool, workerUrl, storageParent, 
     const readyPromise = new Promise(resolve => { ready = resolve; });
     const finished = new Promise(resolve => { completeFixture = resolve; });
     let calls = 0;
+    let submittedSourceImage;
     await withAssetsHttp(drizzle(webPool), async (request) => {
         const running = host.run();
         try {
@@ -109,11 +108,19 @@ async function checkControlledImage({ owner, webPool, workerUrl, storageParent, 
             }
             const a = await login(accounts[0]);
             const b = await login(accounts[1]);
+            const form = new FormData();
+            form.set('file', new Blob([referenceBytes], { type: 'image/png' }), 'reference.png');
+            const uploaded = await request('/api/assets', { method: 'POST', headers: { cookie: a }, body: form });
+            assert.equal(uploaded.status, 201, 'controlled fixture reference upload');
+            const { assetId: imageAssetId } = await uploaded.json();
+            assert.match(imageAssetId, /^[0-9a-f-]{36}$/i);
+            const freshUpload = await owner.query('SELECT expires_at FROM assets WHERE id=$1', [imageAssetId]);
+            assert.equal(freshUpload.rows[0].expires_at, null, 'unsubmitted upload must not start retention');
             const key = `accept:controlled:${randomUUID()}`;
             const submit = (cookie) => request('/api/tasks', { method: 'POST', headers: {
                 'content-type': 'application/json', 'idempotency-key': key, ...(cookie ? { cookie } : {}),
-            }, body: JSON.stringify({ taskType: 'image.generate', payload: { logicalModelId: modelId,
-                prompt: 'Synthetic fixture only', aspectRatio: '1:1', size: '1024x1024', outputCount: 1 } }) });
+            }, body: JSON.stringify({ taskType: 'image.edit', payload: { logicalModelId: modelId, imageAssetId,
+                prompt: 'Synthetic fixture only', aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024', outputCount: 1 } }) });
             assert.equal((await submit()).status, 401);
             assert.equal((await submit(b)).status, 403);
             const accepted = await submit(a);
@@ -124,11 +131,27 @@ async function checkControlledImage({ owner, webPool, workerUrl, storageParent, 
             assert.equal((await replay.json()).task.id, task.id);
             assert.deepEqual(await runOnce(), { status: 'succeeded', taskId: task.id });
             assert.equal(calls, 1);
+            assert.deepEqual(submittedSourceImage?.bytes, referenceBytes, 'Worker must pass the uploaded reference bytes to the synthetic adapter');
+            assert.equal(submittedSourceImage?.mimeType, 'image/png');
+            const input = await owner.query(`SELECT i.asset_id,i.released_at,i.release_reason,a.expires_at
+                FROM task_input_assets i JOIN assets a ON a.id=i.asset_id WHERE i.task_id=$1`, [task.id]);
+            assert.equal(input.rowCount, 1);
+            assert.equal(input.rows[0].asset_id, imageAssetId);
+            assert.ok(input.rows[0].released_at instanceof Date, 'terminal task must release the reference link');
+            assert.equal(input.rows[0].release_reason, 'succeeded');
+            const referenceExpiryMs = input.rows[0].expires_at?.getTime() - input.rows[0].released_at.getTime();
+            assert.ok(referenceExpiryMs >= 59 * 60 * 1000 && referenceExpiryMs <= 61 * 60 * 1000,
+                'released reference must expire one hour after terminal release');
             const detail = await request(`/api/tasks/${task.id}`, { headers: { cookie: a } });
             assert.equal(detail.status, 200);
             const { task: done } = await detail.json();
             assert.equal(done.status, 'succeeded');
             assert.equal(done.result.archive, 'ready');
+            const resultAsset = await owner.query('SELECT expires_at FROM assets WHERE id=$1', [done.result.assetId]);
+            const resultExpiryMs = resultAsset.rows[0].expires_at?.getTime() - Date.now();
+            assert.ok(resultExpiryMs >= 6 * 24 * 60 * 60 * 1000 + 23 * 60 * 60 * 1000
+                && resultExpiryMs <= 7 * 24 * 60 * 60 * 1000,
+            'generated result must expire seven days after archival');
             assert.match(done.result.resultUrl, /^\/api\/assets\/[0-9a-f-]{36}\/content$/);
             const content = await request(done.result.resultUrl, { headers: { cookie: a } });
             assert.equal(content.status, 200);
@@ -136,19 +159,25 @@ async function checkControlledImage({ owner, webPool, workerUrl, storageParent, 
             assert.deepEqual(Buffer.from(await content.arrayBuffer()), png);
             assert.equal((await request(done.result.resultUrl, { headers: { cookie: b } })).status, 404);
             assert.equal((await request(done.result.resultUrl)).status, 401);
-            record('受控单图 HTTP：真实会话、限账号提交及幂等重放、Worker 单次执行、文件归档与授权读取', 'passed');
+            record('受控图生图 HTTP：上传参考图、image.edit 提交/重放、Worker 读取原字节、释放引用并归档结果', 'passed');
         } finally {
             host.stop();
             completeFixture();
             await running;
         }
-    }, async ({ database, environment, sink }) => {
+    }, async ({ database, environment, sink, objectStore }) => {
         host = await createControlledImageHost({ database, databaseUrl: workerUrl, environment: { ...environment, PAINTTRACK_LOCAL_INTERNAL_GUARD: '1' },
             sink, ownerId: accounts[0].id, logicalModelId: modelId, catalog: { async getLogicalModel() { return model; } },
-            descriptor, approvedBindings: [descriptor], secretResolver: async () => 'synthetic-fixture-only', objectStore }, {
+            descriptor, approvedBindings: [descriptor], secretResolver: async () => 'synthetic-fixture-only', objectStore,
+            taskType: 'image.edit' }, {
             adapterFactory: () => {
                 const adapter = createSyntheticImageAdapter();
-                return { ...adapter, submit(...args) { calls++; return adapter.submit(...args); } };
+                return { ...adapter, submit(input, ...args) {
+                    calls++;
+                    submittedSourceImage = input.sourceImage;
+                    assert.equal(input.taskType, 'image.edit');
+                    return adapter.submit(input, ...args);
+                } };
             },
             run: async (options) => {
                 const { worker, pool } = await startWorker(options);
@@ -168,7 +197,7 @@ async function checkControlledImage({ owner, webPool, workerUrl, storageParent, 
             const task = /^\/api\/tasks\/([0-9a-f-]{36})$/.exec(pathname);
             if (task) return detail(request, { params: { taskId: task[1] } });
             const asset = /^\/api\/assets\/([0-9a-f-]{36})\/content$/.exec(pathname);
-            if (asset) return content(request, { params: { id: asset[1] } });
+            if (asset) return content(request, { params: Promise.resolve({ id: asset[1] }) });
             return new Response(null, { status: 404 });
         };
     });
@@ -181,12 +210,13 @@ async function checkLocalMockRoute(workerPool, record, { webPool, owner, databas
     const original = await owner.query(`SELECT column_name, privilege_type FROM information_schema.column_privileges
         WHERE grantee=$1 AND table_schema='public' AND table_name='generation_tasks'
         AND column_name=ANY($2::text[]) AND privilege_type IN ('INSERT','UPDATE')`, [runtimeRole, SNAPSHOT_COLUMNS]);
-    assert.deepEqual(original.rows, [], 'fixture 必须从未授权快照写入的 Web 身份开始');
+    // 通用 Web 已具备提交时的四列 INSERT，后续仍须真实验证 Web/Worker 不能事后 UPDATE。
+    assert.deepEqual(original.rows.map(row => `${row.column_name}:${row.privilege_type}`).sort(),
+        SNAPSHOT_COLUMNS.map(column => `${column}:INSERT`).sort(), 'fixture 必须使用只可插入、不可更新快照的 Web 身份');
 
     const ownerId = randomUUID();
     const keys = [];
     const insertedModels = [];
-    let granted = false;
     const workerId = `local-mock-route-${ownerId}`;
     const resolver = createModelRouteResolver({ catalog: createLocalMockCatalog(ENVIRONMENT) });
     const service = createTaskSubmissionService({ pool: webPool, routeResolver: resolver });
@@ -218,7 +248,7 @@ async function checkLocalMockRoute(workerPool, record, { webPool, owner, databas
         keys.push(idempotencyKey);
         return { ownerId, idempotencyKey, taskType: `${media}.generate`, payload: {
             logicalModelId: `local-mock-${media}`, prompt: 'Synthetic local fixture',
-            ...(media === 'image' ? { aspectRatio: '1:1', size: '1024x1024', outputCount: 1 } : { durationMs: 1000, fps: 1 }),
+            ...(media === 'image' ? { aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024', outputCount: 1 } : { durationMs: 1000, fps: 1 }),
             mock: { mediaType: media === 'image' ? 'image/png' : 'video/mp4', ...mockOptions },
         } };
     };
@@ -236,12 +266,9 @@ async function checkLocalMockRoute(workerPool, record, { webPool, owner, databas
             [model.id, model.logicalModelId, `Synthetic ${model.mediaType} fixture`, model.mediaType, JSON.stringify([model.operation])]);
             insertedModels.push(model.id);
         }
-        // 通用 runtimePermissions 保持原样；只给已验证的本轮 Web 身份四列 INSERT。
-        await owner.query(`GRANT INSERT(logical_model_pk,route_snapshot,route_snapshot_version,route_snapshot_hash) ON generation_tasks TO "${runtimeRole}"`);
-        granted = true;
         const publicModels = await webPool.query('SELECT logical_model_id FROM model_catalog_public WHERE logical_model_id=ANY($1::text[])', [models.map(model => model.logicalModelId)]);
         assert.equal(publicModels.rowCount, 0, '合成 FK 不应进入公共目录');
-        record('本地mock快照准备：精确验收身份、禁用合成FK、仅四列INSERT授权', 'passed');
+        record('本地mock快照准备：精确验收身份、禁用合成FK、使用Web既有四列INSERT', 'passed');
 
         for (const media of ['image', 'video']) {
             const input = request(media, { mode: media === 'image' ? 'sync' : 'async' });
@@ -412,25 +439,21 @@ async function checkLocalMockRoute(workerPool, record, { webPool, owner, databas
         assert.equal(invocations.submit.length + invocations.query.length, invocationCount);
         assert.equal(invocations.fallback, 0);
         record('本地mock历史provider_name冲突：保留unknown及原键，零Provider调用', 'passed');
-        assert.ok(workerUrl && storageParent, 'controlled image fixture requires isolated worker and storage');
-        await checkControlledImage({ owner, webPool, workerUrl, storageParent, record });
+        assert.ok(workerUrl, 'controlled image fixture requires an isolated worker connection');
+        await checkControlledImage({ owner, webPool, workerUrl, record });
     } finally {
         // 即使并发提交部分失败，也从登记的精确 owner+key 找回本轮 ID，再由 migration 清理。
-        try {
-            const created = await owner.query('SELECT id FROM generation_tasks WHERE owner_id=$1 AND idempotency_key=ANY($2::text[])', [ownerId, keys]);
-            const taskIds = created.rows.map(task => task.id);
-            await owner.query('DELETE FROM provider_calls WHERE task_id=ANY($1::uuid[])', [taskIds]);
-            const removedTasks = await owner.query('DELETE FROM generation_tasks WHERE id=ANY($1::uuid[])', [taskIds]);
-            const removedModels = await owner.query('DELETE FROM logical_models WHERE id=ANY($1::uuid[])', [insertedModels]);
-            assert.equal(removedTasks.rowCount, taskIds.length);
-            assert.equal(removedModels.rowCount, insertedModels.length);
-            for (const sql of ['SELECT id FROM generation_tasks WHERE id=ANY($1::uuid[])', 'SELECT id FROM provider_calls WHERE task_id=ANY($1::uuid[])']) {
-                assert.equal((await owner.query(sql, [taskIds])).rowCount, 0);
-            }
-        } finally {
-            if (granted) await owner.query(`REVOKE INSERT(logical_model_pk,route_snapshot,route_snapshot_version,route_snapshot_hash) ON generation_tasks FROM "${runtimeRole}"`);
+        const created = await owner.query('SELECT id FROM generation_tasks WHERE owner_id=$1 AND idempotency_key=ANY($2::text[])', [ownerId, keys]);
+        const taskIds = created.rows.map(task => task.id);
+        await owner.query('DELETE FROM provider_calls WHERE task_id=ANY($1::uuid[])', [taskIds]);
+        const removedTasks = await owner.query('DELETE FROM generation_tasks WHERE id=ANY($1::uuid[])', [taskIds]);
+        const removedModels = await owner.query('DELETE FROM logical_models WHERE id=ANY($1::uuid[])', [insertedModels]);
+        assert.equal(removedTasks.rowCount, taskIds.length);
+        assert.equal(removedModels.rowCount, insertedModels.length);
+        for (const sql of ['SELECT id FROM generation_tasks WHERE id=ANY($1::uuid[])', 'SELECT id FROM provider_calls WHERE task_id=ANY($1::uuid[])']) {
+            assert.equal((await owner.query(sql, [taskIds])).rowCount, 0);
         }
-        record('本地mock fixture由migration按精确ID清理任务/调用/FK并撤销四列INSERT', 'passed');
+        record('本地mock fixture由migration按精确ID清理任务/调用/FK，不变更运行权限', 'passed');
     }
 }
 

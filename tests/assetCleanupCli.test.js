@@ -17,24 +17,35 @@ function captureSink() {
     };
 }
 
-// 一轮会跑两段清理，两段都发 `WITH claimed AS` / `SELECT count(*)` 开头的 SQL，
-// 因此按「是否提到 abandoned_at」区分身份，避免两个测试替身互相吃掉对方的查询。
-function fakeClient({ rows = [], onClaim, orphanRows = [], onOrphanClaim } = {}) {
+// 一轮会跑四段清理，其中过期段与宽限段都发 `WITH claimed AS` 开头的 SQL，
+// 因此按「是否提到 abandoned_at」区分孤儿段，再按 $4（expiredOnly）区分过期段与宽限段，
+// 避免几个测试替身互相吃掉对方的查询。
+function fakeClient({ rows = [], onClaim, onExpiredClaim, expiring = [], orphanRows = [], onOrphanClaim } = {}) {
     const calls = [];
-    const state = { rows, orphans: orphanRows, ended: false };
+    const state = { rows, orphans: orphanRows, expiring: [...expiring], ended: false, released: false };
     const isOrphan = (text) => /abandoned_at/.test(text);
     return {
         state,
         calls,
         on() { return this; },
-        async connect() { return this; },
+        // Pool 语义：connect() 借出一个连接，必须 release 归还。这里把借出物单独建模，
+        // 就是为了能断言 CLI 真的归还了——漏归还时 pool.query 会拿不到连接（真库上表现为超时）。
+        async connect() { return { release: () => { state.released = true; } }; },
         async end() { state.ended = true; },
         async query(text, values = []) {
             calls.push({ text, values });
+            // 到期软删走 SECURITY DEFINER 函数：替身只回传「这次被软删的 id」。
+            if (text.includes('public.expire_ready_assets(')) {
+                const batch = state.expiring.splice(0, values[0]);
+                return { rowCount: batch.length, rows: batch.map((asset_id) => ({ asset_id })) };
+            }
             if (text.startsWith('WITH claimed AS')) {
+                const expiredOnly = !isOrphan(text) && values[3] === true;
                 const claimed = isOrphan(text)
                     ? (onOrphanClaim ? onOrphanClaim(state, values) : [])
-                    : (onClaim ? onClaim(state, values) : []);
+                    : (expiredOnly
+                        ? (onExpiredClaim ? onExpiredClaim(state, values) : [])
+                        : (onClaim ? onClaim(state, values) : []));
                 return { rowCount: claimed.length, rows: claimed };
             }
             if (text.startsWith('SELECT count(*)::int AS pending')) {
@@ -187,6 +198,8 @@ test('一次执行：无候选返回 0 并关闭连接', async () => {
     assert.equal(code, 0);
     assert.match(sink.lines.join('\n'), /"claimed":0/);
     assert.equal(client.state.ended, true);
+    // 借出的连接必须归还：max=1 的池被占住时，后续查询全部拿不到连接。
+    assert.equal(client.state.released, true);
 });
 
 test('数据库级失败返回 1，只报错误码不报连接串', async () => {
@@ -242,9 +255,12 @@ test('对象已不存在时清理仍成功（幂等），并把 purged_at 写回
     assert.match(sink.lines.join('\n'), /"purgedCount":1/);
     assert.ok(client.state.rows[0].purged_at instanceof Date);
     // 保留期 0 小时的截止时间应当就是「现在」，不是 24 小时前。
-    const cutoff = new Date(client.calls[0].values[0]);
+    // 一轮有四段，宽限段的身份靠 $4=false 认出来（过期段是 $4=true）。
+    const graceCall = client.calls.find((call) => call.text.startsWith('WITH claimed AS')
+        && !/abandoned_at/.test(call.text) && call.values[3] === false);
+    const cutoff = new Date(graceCall.values[0]);
     assert.ok(Math.abs(Date.now() - cutoff.getTime()) < 60000, `cutoff=${cutoff.toISOString()}`);
-    assert.equal(client.calls[0].values[1], 5);
+    assert.equal(graceCall.values[1], 5);
 });
 
 test('--no-orphans 只跑软删除清理，不产生孤儿回收事件', async () => {
@@ -356,4 +372,53 @@ test('孤儿对象删除失败返回 1，保留未放弃状态以便下一轮重
     assert.match(sink.lines.join('\n'), /orphan-verify:key_owner_mismatch/);
     assert.equal(client.state.orphans[0].abandoned_at, null);
     assert.equal(client.state.orphans[0].last_purge_error, 'orphan-verify:key_owner_mismatch');
+});
+
+test('到期段：先软删再过期回收，回收用 retention 0 且只认已过期的行', async () => {
+    const ownerId = randomUUID();
+    const expiredId = randomUUID();
+    const client = fakeClient({
+        expiring: [expiredId],
+        onExpiredClaim: (state) => {
+            const row = {
+                id: expiredId,
+                owner_id: ownerId,
+                storage_key: `users/${ownerId}/assets/${expiredId}`,
+                thumbnail_storage_key: null,
+                purge_attempts: 1,
+                purged_at: null,
+            };
+            state.rows.push(row);
+            return [{ ...row }];
+        },
+    });
+    const sink = captureSink();
+    const code = await main({
+        argv: ['--no-orphans'],
+        environment: {
+            PAINTTRACK_CLEANUP_DATABASE_URL: 'postgres://cleanup:pw@127.0.0.1:5433/db',
+            PAINTTRACK_ASSET_STORAGE_ROOT: path.join(os.tmpdir(), 'painttrack-cleanup-missing'),
+        },
+        sink,
+        clientFactory: () => client,
+    });
+
+    assert.equal(code, 0);
+    const output = sink.lines.join('\n');
+    assert.match(output, /"event":"asset_expiry"/);
+    assert.match(output, /"claimed":1/);
+    assert.match(output, /"event":"asset_cleanup_expired"/);
+    // 软删必须走受控函数，不能是 UPDATE assets（cleanup 没有 status 写权限）。
+    const expiryCall = client.calls.find((call) => call.text.includes('expire_ready_assets'));
+    assert.ok(expiryCall, '必须调用 expire_ready_assets');
+    // 过期回收段：$4=true、retention 0（否则 7 天保留期会变成 8 天）。
+    const expiredPurge = client.calls.find((call) => call.text.startsWith('WITH claimed AS')
+        && !/abandoned_at/.test(call.text) && call.values[3] === true);
+    assert.ok(expiredPurge, '必须发出过期回收段');
+    const cutoff = new Date(expiredPurge.values[0]);
+    assert.ok(Math.abs(Date.now() - cutoff.getTime()) < 60000, `cutoff=${cutoff.toISOString()}`);
+    // 宽限段仍在，且 $4=false，两段互不重叠。
+    const gracePurge = client.calls.find((call) => call.text.startsWith('WITH claimed AS')
+        && !/abandoned_at/.test(call.text) && call.values[3] === false);
+    assert.ok(gracePurge, '宽限段不能被过期段顶掉');
 });

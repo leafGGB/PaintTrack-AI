@@ -10,24 +10,38 @@ const { hashPassword } = require('../../lib/server/registration');
 const { COOKIE_NAME } = require('../../lib/server/session');
 const { createSessionHandler } = require('../../lib/server/sessionHttp');
 const { createAssetsHandler } = require('../../lib/server/assetsHttp');
+const { createAssetUploadHandler } = require('../../lib/server/assetUploadHttp');
+const { createAuthorizationHandler } = require('../../lib/server/authorizationHttp');
+const { createFileObjectStore } = require('../../lib/server/storage/fileObjectStore');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 
 async function withAssetsHttp(database, run, mount) {
-    const environment = { NODE_ENV: 'development', AUTH_ALLOW_LOCAL_HTTP: '1' };
+    // 上传要真的落盘：用临时目录，测完删掉，绝不写仓库内的 .local-assets。
+    const storageRoot = mkdtempSync(join(tmpdir(), 'pt-asset-upload-'));
+    const environment = { NODE_ENV: 'development', AUTH_ALLOW_LOCAL_HTTP: '1', PAINTTRACK_ASSET_STORAGE_ROOT: storageRoot };
     const sink = { info() {}, warn() {}, error() {} };
+    const objectStore = createFileObjectStore({ rootDirectory: storageRoot });
     const login = createSessionHandler('login', { database, environment, sink });
     const list = createAssetsHandler({ database, environment, sink });
+    const upload = createAssetUploadHandler({ database, environment, sink, objectStore });
+    const content = createAuthorizationHandler('asset.content', { database, environment, sink, objectStore });
     let origin;
     let extra;
     const server = createServer(async (incoming, outgoing) => {
         try {
             const url = new URL(origin + incoming.url);
-            const handler = url.pathname === '/api/auth/login' ? login : url.pathname === '/api/assets' ? list : extra;
+            const contentPath = /^\/api\/assets\/([0-9a-f-]{36})\/content$/.exec(url.pathname);
+            const handler = url.pathname === '/api/auth/login' ? login
+                : url.pathname === '/api/assets' ? (incoming.method === 'POST' ? upload : list)
+                    : contentPath ? (extra || content) : extra;
             if (!handler) { outgoing.writeHead(404).end(); return; }
             const request = new Request(url, {
                 method: incoming.method, headers: incoming.headers,
                 ...(['GET', 'HEAD'].includes(incoming.method) ? {} : { body: Readable.toWeb(incoming), duplex: 'half' }),
             });
-            const response = await handler(request);
+            const response = await handler(request, contentPath ? { params: Promise.resolve({ id: contentPath[1] }) } : undefined);
             outgoing.writeHead(response.status, Object.fromEntries(response.headers));
             outgoing.end(Buffer.from(await response.arrayBuffer()));
         } catch {
@@ -40,7 +54,7 @@ async function withAssetsHttp(database, run, mount) {
     origin = `http://127.0.0.1:${server.address().port}`;
     environment.APP_BASE_URL = origin;
     try {
-        if (mount) extra = await mount({ database, environment, sink });
+        if (mount) extra = await mount({ database, environment, sink, objectStore });
         return await run((path, options) => fetch(origin + path, {
             ...options, headers: { origin, ...options?.headers }, redirect: 'error', signal: AbortSignal.timeout(10000),
         }));
@@ -49,6 +63,7 @@ async function withAssetsHttp(database, run, mount) {
             server.close((error) => error ? reject(error) : resolve());
             server.closeAllConnections();
         });
+        rmSync(storageRoot, { recursive: true, force: true });
     }
 }
 
@@ -111,6 +126,46 @@ async function checkAssetsSessions(admin, webPool, { database, runtimeRole }, re
         // A 的页边界之后同时存在 A 与 B 的资产，不带归属条件会先返回 A 的旧资产。
         assert.ok(await page(cookieB, b, bOld, 'B using A cursor', cursorA) === null, 'foreign cursor must not extend B pagination');
         record('资产 HTTP：B 使用 A 的游标仍仅返回 B 的资产', 'passed');
+
+        // ── 参考图上传（#100）：真实运行角色 + 真实 HTTP + 真实磁盘 ──────────────
+        const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+        const referenceBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(24)]);
+        const referenceForm = (bytes = referenceBytes, type = 'image/png') => {
+            const form = new FormData();
+            form.set('file', new Blob([bytes], { type }), 'reference.png');
+            return form;
+        };
+        assert.equal((await request('/api/assets', { method: 'POST', body: referenceForm() })).status, 401, '匿名上传必须被拒绝');
+        assert.equal((await request('/api/assets', { method: 'POST', body: referenceForm(), headers: { origin: 'https://evil.test' } })).status, 403, '跨源上传必须被拒绝');
+        // 类型只看魔数：客户端把它标成 image/png 也一样要拦住。
+        const disguised = await request('/api/assets', { method: 'POST', body: referenceForm(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'image/png'), headers: { cookie: cookieA } });
+        assert.equal(disguised.status, 415, '伪装成 png 的 SVG 必须 415');
+        record('参考图上传 HTTP：匿名 401 / 跨源 403 / 伪装 png 的 SVG 415', 'passed');
+
+        const created = await request('/api/assets', { method: 'POST', body: referenceForm(), headers: { cookie: cookieA } });
+        assert.equal(created.status, 201, 'runtime 角色必须能完成归档（这是 #100 的权限正例）');
+        const createdBody = await created.json();
+        assert.ok(UUID_RE.test(createdBody.assetId), '上传必须返回资产 id');
+        assert.equal(createdBody.contentUrl, `/api/assets/${createdBody.assetId}/content`);
+        assert.equal(createdBody.sizeBytes, referenceBytes.length);
+        assert.equal('storageKey' in createdBody, false, '存储键不得回传');
+        assert.equal('checksumSha256' in createdBody, false, '校验和不得回传');
+        const row = (await admin.query('SELECT owner_id,status,storage_key,size_bytes,expires_at,deleted_at FROM assets WHERE id=$1', [createdBody.assetId])).rows[0];
+        assert.equal(row.owner_id, a.id, '上传必须归属于会话账号');
+        assert.equal(row.status, 'ready');
+        assert.equal(row.storage_key, `users/${a.id}/assets/${createdBody.assetId}`, '对象键必须按 (owner, id) 推导');
+        assert.equal(Number(row.size_bytes), referenceBytes.length);
+        // 上传行不登记保留期：7 天保留只给任务产出，#101 的「用后即删」发生在任务终态释放时。
+        assert.equal(row.expires_at, null, '上传行不得自带保留期');
+        assert.equal(row.deleted_at, null);
+        record('参考图上传 HTTP：runtime 写入 ready 行、键按约定推导、owner 取自会话、上传行不登记保留期', 'passed');
+
+        const content = await request(createdBody.contentUrl, { headers: { cookie: cookieA } });
+        assert.equal(content.status, 200);
+        assert.equal(content.headers.get('content-type'), 'image/png');
+        assert.deepEqual(Buffer.from(await content.arrayBuffer()), referenceBytes, '读回的字节必须与上传一致');
+        assert.equal((await request(createdBody.contentUrl, { headers: { cookie: cookieB } })).status, 404, '他人读不到这份上传');
+        record('参考图上传 HTTP：本人读回原始字节，他人 404', 'passed');
     });
 }
 

@@ -319,7 +319,7 @@ function HoverPill({ label, img, onClick }) {
           className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50 pointer-events-none"
           style={{ filter: "drop-shadow(0 4px 16px rgba(0,0,0,0.6))" }}
         >
-          <div className="w-[72px] h-[72px] rounded-xl overflow-hidden border border-white/20 bg-[#1a1a1a]"
+          <div className="w-[72px] h-[72px] rounded-xl overflow-hidden border border-line-strong bg-surface-2"
             style={{ transform: "rotate(-3deg)" }}>
             <img src={img} alt={label} className="w-full h-full object-cover" />
           </div>
@@ -329,7 +329,7 @@ function HoverPill({ label, img, onClick }) {
       <button
         type="button"
         onClick={onClick}
-        className="h-[22px] px-2 rounded-md bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.10] text-[11px] font-medium text-gray-200 whitespace-nowrap transition-all cursor-pointer"
+        className="h-[22px] px-2 rounded-md bg-white/[0.07] hover:bg-white/[0.13] border border-line text-[11px] font-medium text-ink-2 whitespace-nowrap transition-all cursor-pointer"
       >
         {label}
       </button>
@@ -350,6 +350,7 @@ export default function AiInfluencerStudio({
 }) {
   const copy = resolveCopy(en, zh, locale);
   const [activeTab, setActiveTab] = useState("face");
+  const [mobileBuilderOpen, setMobileBuilderOpen] = useState(false);
 
   const [selectedOptions, setSelectedOptions] = useState(() => {
     const init = {};
@@ -479,16 +480,21 @@ export default function AiInfluencerStudio({
   const TAGS_VISIBLE = 7; // how many pills to show before "show more"
 
   return (
-    <div className="flex h-full bg-[#0a0a0a] text-white overflow-hidden select-none font-sans">
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-surface-1 text-ink-1 select-none font-sans md:flex-row md:overflow-hidden">
 
       {/* ════════════════════════════════════════════════════════════
           LEFT — Builder / Options Panel
       ════════════════════════════════════════════════════════════ */}
-      <div className="flex flex-col w-[320px] shrink-0 border-r border-white/[0.07] bg-[#111111] overflow-hidden">
+      <div className={`order-2 flex w-full shrink-0 flex-col overflow-hidden border-t border-line bg-surface-1 md:order-none md:h-full md:w-[320px] md:border-r md:border-t-0 ${mobileBuilderOpen ? "max-h-[50vh] min-h-[300px]" : "h-[52px]"}`}>
 
         {/* Builder header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.07] shrink-0">
-          <span className="text-[13px] font-bold text-white tracking-tight">{copy.builder.title}</span>
+        <div className="flex min-h-[52px] shrink-0 items-center justify-between border-b border-line px-4 py-2">
+          <span className="hidden text-[13px] font-bold tracking-tight text-ink-1 md:block">{copy.builder.title}</span>
+          <button type="button" onClick={() => setMobileBuilderOpen((open) => !open)} aria-expanded={mobileBuilderOpen} className="flex items-center gap-2 text-[13px] font-bold tracking-tight text-ink-1 md:hidden">
+            <span>{mobileBuilderOpen ? "−" : "+"}</span>
+            <span>{copy.builder.title}</span>
+            <span className="text-[11px] font-medium text-ink-2">{mobileBuilderOpen ? copy.builder.collapse : copy.builder.customize}</span>
+          </button>
           <button
             onClick={() => setSelectedOptions((() => {
               const init = {};
@@ -499,22 +505,22 @@ export default function AiInfluencerStudio({
               );
               return init;
             })())}
-            className="text-[11px] text-gray-500 hover:text-white transition-colors font-medium"
+            className="text-[11px] text-ink-2 hover:text-ink-1 transition-colors font-medium"
           >
             {copy.builder.reset}
           </button>
         </div>
 
         {/* Tab pills */}
-        <div className="flex gap-1 px-3 py-2 border-b border-white/[0.07] shrink-0">
+        <div className={`shrink-0 gap-1 border-b border-line px-3 py-2 md:flex ${mobileBuilderOpen ? "flex" : "hidden"}`}>
           {Object.keys(TABS_CONFIG).map((key) => (
             <button
               key={key}
               onClick={() => setActiveTab(key)}
               className={`flex-1 py-1.5 rounded-lg text-[12px] font-semibold transition-all ${
                 activeTab === key
-                  ? "bg-white text-black shadow"
-                  : "text-gray-500 hover:text-white hover:bg-white/[0.06]"
+                  ? "bg-white text-cyan-ink shadow"
+                  : "text-ink-2 hover:text-ink-1 hover:bg-white/[0.06]"
               }`}
             >
               {copy.categoryTabs[key] || TABS_CONFIG[key].label}
@@ -523,10 +529,10 @@ export default function AiInfluencerStudio({
         </div>
 
         {/* Subcategory options scroll area */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-5">
+        <div className={`min-h-0 flex-1 overflow-y-auto p-3 space-y-5 md:block ${mobileBuilderOpen ? "block" : "hidden"}`}>
           {TABS_CONFIG[activeTab]?.subcategories?.map((subcat) => (
             <div key={subcat.id}>
-              <p className="text-[10px] font-bold text-gray-500 uppercase tracking-widest mb-2 px-0.5">
+              <p className="text-[10px] font-bold text-ink-2 uppercase tracking-widest mb-2 px-0.5">
                 {copy.subcategories[subcat.id] || subcat.label}
               </p>
               <div className="grid grid-cols-3 gap-1.5">
@@ -538,8 +544,8 @@ export default function AiInfluencerStudio({
                       onClick={() => handleOptionSelect(subcat.id, opt.id)}
                       className={`group relative aspect-square rounded-xl overflow-hidden border transition-all ${
                         sel
-                          ? "border-white/80 ring-1 ring-white/30 shadow-lg"
-                          : "border-white/[0.08] hover:border-white/25"
+                          ? "border-line-strong ring-1 ring-line-strong shadow-lg"
+                          : "border-line hover:border-line-strong"
                       }`}
                     >
                       <img
@@ -550,12 +556,12 @@ export default function AiInfluencerStudio({
                         onError={(e) => { e.target.onerror = null; e.target.src = `${CDN}/character_type_human.webp`; }}
                       />
                       {/* Label overlay */}
-                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent pt-4 pb-1 px-1">
-                        <span className="text-[9px] font-semibold text-white leading-none">{opt.label}</span>
+                      <div className="absolute inset-x-0 bottom-0 bg-black/60 pt-4 pb-1 px-1">
+                        <span className="text-[9px] font-semibold text-ink-1 leading-none">{opt.label}</span>
                       </div>
                       {/* Selected check badge */}
                       {sel && (
-                        <div className="absolute top-1 right-1 w-4 h-4 rounded-full bg-white text-black flex items-center justify-center">
+                        <div className="absolute top-1 right-1 w-4 h-4 rounded-full bg-white text-cyan-ink flex items-center justify-center">
                           <CheckIcon />
                         </div>
                       )}
@@ -571,20 +577,20 @@ export default function AiInfluencerStudio({
       {/* ════════════════════════════════════════════════════════════
           CENTER — Current Character Preview
       ════════════════════════════════════════════════════════════ */}
-      <div className="flex flex-col flex-1 min-w-0 overflow-hidden bg-[#0a0a0a]">
+      <div className="order-1 flex min-h-[420px] min-w-0 flex-1 flex-col overflow-hidden bg-surface-1 md:order-none md:min-h-0">
 
         {/* Center top bar: aspect ratio + generate */}
-        <div className="flex items-center justify-between px-6 py-3 border-b border-white/[0.07] shrink-0">
+        <div className="flex shrink-0 flex-col items-stretch gap-2 border-b border-line px-3 py-2 md:flex-row md:items-center md:justify-between md:px-6 md:py-3">
           {/* Aspect ratio */}
-          <div className="flex gap-0.5 bg-white/[0.05] border border-white/[0.08] rounded-xl p-1">
+          <div className="flex w-fit gap-0.5 rounded-xl border border-line bg-white/[0.05] p-1">
             {["3:4", "1:1", "9:16", "16:9"].map((r) => (
               <button
                 key={r}
                 onClick={() => setAspectRatio(r)}
                 className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all ${
                   aspectRatio === r
-                    ? "bg-violet-600 text-white shadow-md shadow-violet-600/40"
-                    : "text-gray-500 hover:text-white"
+                    ? "bg-primary text-ink-1 shadow-md shadow-primary/40"
+                    : "text-ink-2 hover:text-ink-1"
                 }`}
               >
                 {r}
@@ -592,11 +598,11 @@ export default function AiInfluencerStudio({
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex w-full items-center justify-between gap-2 md:w-auto md:justify-start">
             {/* Shuffle */}
             <button
               onClick={handleShuffle}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] border border-white/[0.08] text-gray-400 hover:text-white hover:bg-white/10 text-[12px] font-semibold transition-all"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.05] border border-line text-ink-2 hover:text-ink-1 hover:bg-white/10 text-[12px] font-semibold transition-all"
             >
               <ShuffleIcon />
               {copy.toolbar.shuffle}
@@ -608,8 +614,8 @@ export default function AiInfluencerStudio({
               disabled={isGenerating}
               className={`flex items-center gap-2 px-5 py-2 rounded-xl text-[13px] font-bold transition-all shadow-lg ${
                 isGenerating
-                  ? "bg-violet-600/40 text-white/60 cursor-not-allowed"
-                  : "bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white shadow-violet-600/30 hover:shadow-violet-500/40"
+                  ? "bg-primary/40 text-ink-3 cursor-not-allowed"
+                  : "bg-primary hover:bg-primary/90 text-cyan-ink"
               }`}
             >
               {isGenerating ? (
@@ -628,15 +634,15 @@ export default function AiInfluencerStudio({
         </div>
 
         {/* Preview area */}
-        <div className="flex-1 flex items-center justify-center p-6 overflow-hidden">
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 md:p-6">
           <div
-            className="relative rounded-2xl overflow-hidden bg-[#141414] border border-white/[0.07] shadow-2xl flex items-center justify-center"
-            style={{ aspectRatio: arMap[aspectRatio] ?? "3/4", maxHeight: "100%", maxWidth: "100%" }}
+            className="relative rounded-2xl overflow-hidden bg-surface-2 border border-line shadow-2xl flex items-center justify-center"
+            style={{ aspectRatio: arMap[aspectRatio] ?? "3/4", width: "min(100%, 280px)", maxHeight: "100%", maxWidth: "100%" }}
           >
             {isGenerating ? (
               <div className="flex flex-col items-center gap-4 text-center px-8 py-12">
-                <div className="w-12 h-12 border-[3px] border-violet-500/20 border-t-violet-500 rounded-full animate-spin" />
-                <p className="text-sm text-gray-400 font-medium">{copy.preview.generating}</p>
+                <div className="w-12 h-12 border-[3px] border-primary/20 border-t-primary rounded-full animate-spin" />
+                <p className="text-sm text-ink-2 font-medium">{copy.preview.generating}</p>
               </div>
             ) : previewUrl ? (
               <>
@@ -644,7 +650,7 @@ export default function AiInfluencerStudio({
                 {/* Download overlay button */}
                 <button
                   onClick={() => downloadImg(previewUrl)}
-                  className="absolute bottom-3 right-3 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/60 backdrop-blur-sm border border-white/10 text-white text-[11px] font-semibold hover:bg-black/80 transition-all"
+                  className="absolute bottom-3 right-3 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/60 border border-line text-ink-1 text-[11px] font-semibold hover:bg-black/80 transition-all"
                 >
                   <DownloadIcon />
                   {copy.preview.save}
@@ -652,11 +658,11 @@ export default function AiInfluencerStudio({
               </>
             ) : (
               <div className="flex flex-col items-center gap-3 text-center px-8 py-12">
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="0.8" className="text-gray-700">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="0.8" className="text-ink-2">
                   <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" /><circle cx="12" cy="7" r="4" />
                 </svg>
-                <p className="text-sm text-gray-600 font-medium">{copy.preview.emptyTitle}</p>
-                <p className="text-xs text-gray-700">{copy.preview.emptySubtitleLine1}<br />{copy.preview.emptySubtitleLine2}</p>
+                <p className="text-sm font-medium text-ink-2">{copy.preview.emptyTitle}</p>
+                <p className="hidden text-xs text-ink-2 md:block">{copy.preview.emptySubtitleLine1}<br />{copy.preview.emptySubtitleLine2}</p>
               </div>
             )}
           </div>
@@ -664,8 +670,8 @@ export default function AiInfluencerStudio({
 
         {/* ── Selected option pills ──────────────────────────────────── */}
         {selectedTags.length > 0 && (
-          <div className="px-6 pb-3 shrink-0">
-            <div className="flex flex-wrap gap-1.5 items-center">
+          <div className="shrink-0 overflow-x-auto px-3 pb-2 md:overflow-visible md:px-6 md:pb-3">
+            <div className="flex w-max min-w-full flex-nowrap items-center gap-1.5 md:w-auto md:flex-wrap">
               {(showAllTags ? selectedTags : selectedTags.slice(0, TAGS_VISIBLE)).map((tag) => (
                 <HoverPill
                   key={tag.subcatId}
@@ -684,7 +690,7 @@ export default function AiInfluencerStudio({
                 <button
                   type="button"
                   onClick={() => setShowAllTags((v) => !v)}
-                  className="h-[22px] px-2 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[11px] text-gray-500 hover:text-gray-300 whitespace-nowrap transition-all"
+                  className="h-[22px] px-2 rounded-md bg-white/[0.04] hover:bg-white/[0.09] border border-line text-[11px] text-ink-2 hover:text-ink-2 whitespace-nowrap transition-all"
                 >
                   {showAllTags ? copy.tags.hide : copy.tags.showMore}
                 </button>
@@ -695,19 +701,19 @@ export default function AiInfluencerStudio({
 
         {/* Error */}
         {errorMsg && (
-          <div className="mx-6 mb-4 px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-[12px] shrink-0">
+          <div className="mx-3 mb-3 shrink-0 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-danger md:mx-6 md:mb-4">
             {errorMsg}
           </div>
         )}
 
         {/* Custom prompt bar at bottom */}
-        <div className="px-6 pb-4 shrink-0">
+        <div className="shrink-0 px-3 pb-3 md:px-6 md:pb-4">
           <input
             type="text"
             value={customPrompt}
             onChange={(e) => setCustomPrompt(e.target.value)}
             placeholder={copy.customPrompt.placeholder}
-            className="w-full h-9 bg-[#161616] border border-white/[0.07] rounded-xl px-3 text-[12px] text-gray-200 placeholder-gray-600 outline-none focus:border-violet-500/40 transition-colors"
+            className="w-full h-9 bg-surface-2 border border-line rounded-xl px-3 text-[12px] text-ink-2 placeholder:text-ink-3 outline-none focus:border-primary/40 transition-colors"
           />
         </div>
       </div>
@@ -715,22 +721,22 @@ export default function AiInfluencerStudio({
       {/* ════════════════════════════════════════════════════════════
           RIGHT — Generated Characters History Gallery
       ════════════════════════════════════════════════════════════ */}
-      <div className="flex flex-col w-[160px] shrink-0 border-l border-white/[0.07] bg-[#111111] overflow-hidden">
+      <div className={`order-3 flex w-full shrink-0 flex-col overflow-hidden border-t border-line bg-surface-1 md:order-none md:h-full md:w-[160px] md:border-l md:border-t-0 ${history.length ? "h-[112px]" : "h-[58px] md:h-full"}`}>
 
         {/* Gallery header */}
-        <div className="px-3 py-3 border-b border-white/[0.07] shrink-0">
-          <p className="text-[11px] font-bold text-white tracking-tight">{copy.gallery.title}</p>
-          <p className="text-[9px] text-gray-600 mt-0.5">{history.length} {copy.gallery.countSuffix}</p>
+        <div className="flex shrink-0 items-center justify-between border-b border-line px-3 py-2 md:block md:py-3">
+          <p className="text-[11px] font-bold text-ink-1 tracking-tight">{copy.gallery.title}</p>
+          <p className="text-[9px] text-ink-2 mt-0.5">{history.length} {copy.gallery.countSuffix}</p>
         </div>
 
         {/* Gallery scroll */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-2">
+        <div className="flex min-h-0 flex-1 gap-2 overflow-x-auto overflow-y-hidden p-2 md:flex-col md:overflow-x-hidden md:overflow-y-auto">
           {history.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-32 text-center px-2">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" className="text-gray-700 mb-2">
+            <div className="flex h-full min-w-0 items-center justify-center px-3 text-center md:h-32 md:flex-col md:px-2">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" className="mb-2 hidden shrink-0 text-ink-2 md:block">
                 <rect x="3" y="3" width="18" height="18" rx="2" ry="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" />
               </svg>
-              <p className="text-[9px] text-gray-700 leading-relaxed">{copy.gallery.emptyText.split('\n')[0]}<br />{copy.gallery.emptyText.split('\n')[1]}</p>
+              <p className="text-[10px] leading-relaxed text-ink-2 md:text-[9px]"><span className="md:hidden">{copy.gallery.emptyText.replace('\n', ' ')}</span><span className="hidden md:inline">{copy.gallery.emptyText.split('\n')[0]}<br />{copy.gallery.emptyText.split('\n')[1]}</span></p>
             </div>
           ) : (
             history.map((item, idx) => (
@@ -740,10 +746,10 @@ export default function AiInfluencerStudio({
                 tabIndex={0}
                 onClick={() => setSelectedHistoryIdx(idx)}
                 onKeyDown={(e) => e.key === "Enter" && setSelectedHistoryIdx(idx)}
-                className={`group relative w-full aspect-[3/4] rounded-xl overflow-hidden border transition-all cursor-pointer ${
+                className={`group relative h-full w-[44px] shrink-0 overflow-hidden rounded-xl border transition-all cursor-pointer md:h-auto md:w-full md:aspect-[3/4] ${
                   selectedHistoryIdx === idx
-                    ? "border-violet-500 ring-1 ring-violet-500/40"
-                    : "border-white/[0.08] hover:border-white/20"
+                    ? "border-primary ring-1 ring-primary/40"
+                    : "border-line hover:border-line-strong"
                 }`}
               >
                 <img src={item.url} alt={`${copy.gallery.altPrefix} ${idx + 1}`} className="w-full h-full object-cover" />
@@ -761,7 +767,7 @@ export default function AiInfluencerStudio({
                     tabIndex={0}
                     onClick={(e) => { e.stopPropagation(); downloadImg(item.url); }}
                     onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); downloadImg(item.url); } }}
-                    className="p-1.5 rounded-lg bg-white/10 backdrop-blur-sm border border-white/20 text-white hover:bg-white/20 transition-all cursor-pointer"
+                    className="p-1.5 rounded-lg bg-white/10 border border-line-strong text-ink-1 hover:bg-white/20 transition-all cursor-pointer"
                   >
                     <DownloadIcon />
                   </div>
@@ -779,7 +785,7 @@ export default function AiInfluencerStudio({
                   ]}
                 />
                 {/* Index badge */}
-                <div className="absolute top-1 left-1 px-1.5 py-0.5 rounded-md bg-black/60 backdrop-blur-sm text-[8px] text-gray-300 font-bold">
+                <div className="absolute top-1 left-1 px-1.5 py-0.5 rounded-md bg-black/60 text-[8px] text-ink-2 font-bold">
                   #{history.length - idx}
                 </div>
               </div>
@@ -787,7 +793,7 @@ export default function AiInfluencerStudio({
           )}
         </div>
       </div>
-      <Toaster position="top-right" containerStyle={{ zIndex: 99999 }} toastOptions={{ duration: 5000, style: { background: '#18181b', color: '#ffffff', border: '1px solid rgba(255,255,255,0.15)', fontSize: '13px', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.6)', maxWidth: '440px', wordBreak: 'break-word', whiteSpace: 'pre-wrap', padding: '12px 16px' } }} />
+      <Toaster position="top-right" containerStyle={{ zIndex: 99999 }} toastOptions={{ duration: 5000, style: { background: 'var(--s2)', color: 'var(--ink-1)', border: '1px solid var(--line-strong)', fontSize: '13px', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.6)', maxWidth: '440px', wordBreak: 'break-word', whiteSpace: 'pre-wrap', padding: '12px 16px' } }} />
     </div>
   );
 }

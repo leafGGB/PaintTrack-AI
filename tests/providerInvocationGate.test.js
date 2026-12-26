@@ -17,6 +17,25 @@ function adapter(overrides = {}) {
     return { provider, calls };
 }
 
+test('invocation gate preserves only an explicit per-request dispatch-hook capability and forwards its callback', async () => {
+    const dispatched = [];
+    const { provider } = adapter({
+        requestDispatchHooks: true,
+        async submit(_request, options) { await options.beforeRequest?.(); return { kind: 'accepted' }; },
+        async query(_request, options) { await options.beforeRequest?.(); return { state: 'running' }; },
+    });
+    const gate = createProviderInvocationGate(provider);
+    assert.equal(gate.provider.requestDispatchHooks, true);
+    await gate.provider.submit({}, { beforeRequest: () => dispatched.push('submit') });
+    await gate.provider.query({}, { beforeRequest: () => dispatched.push('query') });
+    assert.deepEqual(dispatched, ['submit', 'query']);
+    await gate.control.close();
+
+    const legacy = createProviderInvocationGate(adapter().provider);
+    assert.equal(Object.hasOwn(legacy.provider, 'requestDispatchHooks'), false);
+    await legacy.control.close();
+});
+
 test('revoke blocks every later operation and aborts in-flight non-cooperative calls without accepting late success', async () => {
     let release;
     let observedSignal;

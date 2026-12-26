@@ -23,6 +23,7 @@ async function checkAssetsCollection(admin, runtimeUrl, names, record) {
         // Keep all boundaries in the same millisecond, in actual chronological order.
         const atMicrosecond = (offset) => `2026-11-21T01:00:00.${382917 + offset}Z`;
         const [oldestTime, tiedTime, newestTime] = [0, 1, 2].map(atMicrosecond);
+        const scheduledExpiry = '2099-11-28T01:00:00.382919Z';
         assert.ok(oldestTime < tiedTime && tiedTime < newestTime, 'fixture timestamps must be ordered at microsecond precision');
         for (const [id, owner, media, mime, status, time] of [
             [tieLow, a, 'image', 'image/png', 'ready', tiedTime],
@@ -35,9 +36,9 @@ async function checkAssetsCollection(admin, runtimeUrl, names, record) {
             [audio, a, 'audio', 'audio/mpeg', 'ready', newestTime],
         ]) {
             await admin.query(`INSERT INTO assets
-                (id, owner_id, media_type, mime_type, size_bytes, storage_key, status, created_at, deleted_at)
-                VALUES ($1,$2,$3,$4,42,$5,$6,$7::timestamptz, CASE WHEN $6 = 'deleted' THEN clock_timestamp() ELSE NULL END)`,
-            [id, owner, media, mime, status === 'pending' ? null : `fixture-assets/${id}`, status, time]);
+                (id, owner_id, media_type, mime_type, size_bytes, storage_key, status, created_at, deleted_at, expires_at)
+                VALUES ($1,$2,$3,$4,42,$5,$6,$7::timestamptz, CASE WHEN $6 = 'deleted' THEN clock_timestamp() ELSE NULL END,$8::timestamptz)`,
+            [id, owner, media, mime, status === 'pending' ? null : `fixture-assets/${id}`, status, time, id === newest ? scheduledExpiry : null]);
         }
         const service = createAssetsQueryService({ pool: runtime });
         const list = (ownerId, media, params = {}) => service.list({ ownerId, media, ...params });
@@ -45,7 +46,8 @@ async function checkAssetsCollection(admin, runtimeUrl, names, record) {
         const first = await list(a, 'all', { limit: '2' });
         assert.deepEqual(itemLabels(first), ['newest', 'tie-high']);
         assert.ok(first.nextCursor);
-        assert.deepEqual(first.items[1], { id: tieHigh, mediaType: 'video', mimeType: 'video/mp4', sizeBytes: 42, createdAt: tiedTime, resultUrl: `/api/assets/${tieHigh}/content` });
+        assert.deepEqual(first.items[0], { id: newest, mediaType: 'image', mimeType: 'image/png', sizeBytes: 42, expiresAt: scheduledExpiry, createdAt: newestTime, resultUrl: `/api/assets/${newest}/content` });
+        assert.deepEqual(first.items[1], { id: tieHigh, mediaType: 'video', mimeType: 'video/mp4', sizeBytes: 42, expiresAt: null, createdAt: tiedTime, resultUrl: `/api/assets/${tieHigh}/content` });
         const second = await list(a, 'all', { limit: '2', cursor: first.nextCursor });
         assert.deepEqual(itemLabels(second), ['tie-low', 'oldest']);
         assert.equal(second.nextCursor, null);

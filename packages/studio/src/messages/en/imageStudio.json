@@ -38,35 +38,72 @@
     "deleteBusy": "Deleting…",
     "deleteFailed": "Failed to delete item",
     "deleteNotReady": "This image is still processing and cannot be deleted yet.",
+    "expiredResult": "This result has expired and can no longer be previewed or downloaded",
+    "resultUnavailable": "This result is currently unavailable. It may have expired.",
     "noPrompt": "No prompt provided",
     "modelFallback": "Image Studio"
   },
   "emptyState": {
     "heading": "START CREATING WITH",
-    "subtitle": "Describe a scene, character, mood, or style — and watch it come to life"
+    "subtitle": "One line, one mood, one kind of light is enough. You can also drop in a reference image and let the model follow it.",
+    "kicker": "a blank canvas",
+    "title": "Describe a scene first.",
+    "starters": [
+      "A neon street corner after rain, film grain",
+      "Minimal product still life, warm side light",
+      "Ink-wash landscape, generous negative space"
+    ]
+  },
+  "pricing": {
+    "perImage": "{amount} credit per image",
+    "byResolution": "Priced by resolution",
+    "estimated": "Estimated {amount} credit",
+    "accepted": "Last accepted task price: {amount} credit",
+    "loading": "Getting estimate…",
+    "unavailable": "Price unavailable",
+    "editUnavailable": "Reference image pricing is unavailable",
+    "refreshRequired": "Price updated. Refresh the estimate.",
+    "retry": "Refresh estimate"
   },
   "promptBar": {
     "placeholderMultiImage": "{count} images selected — describe the transformation (optional)",
     "placeholderI2I": "Describe how to transform this image (optional)",
-    "placeholderT2I": "Describe the image you want to create",
+    "placeholderT2I": "Describe a scene…",
     "swapFaceLabel": "Swap Face",
     "effectFallback": "Effect",
     "drawButton": "Draw",
     "generating": "Generating...",
-    "generateButton": "Generate"
+    "generateButton": "Generate",
+    "cancelButton": "Request cancellation",
+    "cancelBusy": "Sending request…",
+    "cancelRequested": "Cancellation requested. If already dispatched, it may still finish; credits follow the task outcome and accepted price.",
+    "cancelConfirmed": "The task was cancelled before dispatch."
   },
   "popovers": {
     "model": "Model",
     "aspectRatio": "Aspect Ratio",
-    "resolution": "Resolution",
-    "effectType": "Effect Type"
+    "resolution": "Quality",
+    "effectType": "Effect Type",
+    "customSize": "Custom size",
+    "customWidth": "Width",
+    "customHeight": "Height",
+    "customSizeHint": "Side length {min}–{max} pixels. Images are billed per image.",
+    "applySize": "Apply size",
+    "qualityTierUnavailable": "Not offered by this model ({tier})"
   },
   "errors": {
     "noImageReferenceSupport": "{name} does not support image references.",
     "uploadReferenceFirst": "Please upload a reference image first.",
     "uploadSwapFaceFirst": "Please upload a swap face image.",
     "enterPromptFirst": "Please enter a prompt to generate an image.",
-    "generationFailed": "Image generation failed"
+    "generationFailed": "Image generation failed",
+    "taskFailed": "The image could not be generated. Please try again later.",
+    "taskCancelled": "The image task was cancelled.",
+    "cancelFailed": "Could not request cancellation. The task is still being checked.",
+    "creditInsufficient": "Not enough credits to generate an image.",
+    "customSizeInvalid": "Custom width and height must be between {min} and {max} pixels.",
+    "parametersUnsupported": "This model does not support the selected parameters ({model}). Choose another quality tier or model.",
+    "taskNotDispatched": "The task stayed queued and no worker claimed it (the local worker may be stopped, busy, or the task does not match its route). Waiting has been stopped and no quota was used; retry once the worker logs phase:start."
   },
   "fullscreen": {
     "previewAlt": "Fullscreen Preview"

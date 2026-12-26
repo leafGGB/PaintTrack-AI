@@ -145,12 +145,12 @@ function ReferenceMediaLabel({ label, required = false }) {
   return (
     <span
       className={`flex min-h-6 max-w-[88px] items-start justify-center text-balance text-center text-[10px] font-semibold leading-3 ${
-        required ? "text-white/60" : "text-white/45"
+        required ? "text-ink-3" : "text-ink-3"
       }`}
     >
       {label}
       {required && (
-        <span className="ml-0.5 text-[#22d3ee]" aria-hidden="true">
+        <span className="ml-0.5 text-primary" aria-hidden="true">
           *
         </span>
       )}
@@ -190,7 +190,7 @@ function ReferencePreview({
           aria-label={`${copy.media.removePrefix} ${actionLabel}`}
           title={`${copy.media.removePrefix} ${actionLabel}`}
           onClick={() => onRemove(index)}
-          className="absolute top-0.5 right-0.5 w-4 h-4 bg-black/60 hover:bg-black rounded-full flex items-center justify-center text-white/85 hover:text-white text-[8px] border border-white/5"
+          className="absolute top-0.5 right-0.5 w-4 h-4 bg-black/60 hover:bg-black rounded-full flex items-center justify-center text-ink-2 hover:text-ink-1 text-[8px] border border-line"
         >
           ×
         </button>
@@ -312,9 +312,9 @@ function ReferenceUploadButton({
         }`}
       >
         {uploading ? (
-          <div className="flex flex-col items-center justify-center w-full h-full absolute inset-0 bg-black/80 z-20 backdrop-blur-[2px]">
+          <div className="flex flex-col items-center justify-center w-full h-full absolute inset-0 bg-black/80 z-20">
             <svg className="w-8 h-8 -rotate-90">
-              <circle cx="16" cy="16" r="14" stroke="currentColor" strokeWidth="2" fill="transparent" className="text-white/10" />
+              <circle cx="16" cy="16" r="14" stroke="currentColor" strokeWidth="2" fill="transparent" className="text-ink-3" />
               <circle
                 cx="16"
                 cy="16"
@@ -324,24 +324,24 @@ function ReferenceUploadButton({
                 fill="transparent"
                 strokeDasharray={88}
                 strokeDashoffset={88 - (88 * progress) / 100}
-                className="text-[#22d3ee] transition-all duration-300"
+                className="text-primary transition-all duration-300"
               />
             </svg>
-            <span className="absolute text-[9px] font-black text-[#22d3ee] leading-none">{progress}%</span>
+            <span className="absolute text-[9px] font-black text-primary leading-none">{progress}%</span>
           </div>
         ) : type === "video" ? (
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" className="text-white/40 group-hover:text-[#22d3ee] transition-colors">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" className="text-ink-3 group-hover:text-primary transition-colors">
             <polygon points="23 7 16 12 23 17 23 7" />
             <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
           </svg>
         ) : type === "audio" ? (
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="text-white/40 group-hover:text-[#22d3ee] transition-colors">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="text-ink-3 group-hover:text-primary transition-colors">
             <path d="M9 18V5l10-2v13" />
             <circle cx="6" cy="18" r="3" />
             <circle cx="16" cy="16" r="3" />
           </svg>
         ) : (
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="text-white/40 group-hover:text-[#22d3ee] transition-colors">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="text-ink-3 group-hover:text-primary transition-colors">
             <line x1="12" y1="5" x2="12" y2="19" />
             <line x1="5" y1="12" x2="19" y2="12" />
           </svg>
@@ -368,7 +368,7 @@ const CheckSvg = () => (
     height="16"
     viewBox="0 0 24 24"
     fill="none"
-    stroke="#22d3ee"
+    stroke="var(--cyan)"
     strokeWidth="4"
   >
     <polyline points="20 6 9 17 4 12" />
@@ -402,7 +402,7 @@ const VideoReadySvg = () => (
   >
     <polygon points="23 7 16 12 23 17 23 7" />
     <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-    <polyline points="7 10 10 13 15 8" stroke="#22d3ee" strokeWidth="2.5" />
+    <polyline points="7 10 10 13 15 8" stroke="var(--cyan)" strokeWidth="2.5" />
   </svg>
 );
 
@@ -491,33 +491,33 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
   const getProviderStyle = (provider) => {
     switch (provider) {
       case "grok":
-        return { text: "xI", bg: "bg-orange-500/10 text-orange-400 border-orange-500/25" };
+        return { text: "xI", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "openai":
-        return { text: "O", bg: "bg-emerald-500/10 text-emerald-400 border-emerald-500/25" };
+        return { text: "O", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "google":
-        return { text: "G", bg: "bg-blue-500/10 text-blue-400 border-blue-500/25" };
+        return { text: "G", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "blackforest":
-        return { text: "BF", bg: "bg-amber-500/10 text-amber-400 border-amber-500/25" };
+        return { text: "BF", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "bytedance":
-        return { text: "BD", bg: "bg-purple-500/10 text-purple-400 border-purple-500/25" };
+        return { text: "BD", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "midjourney":
-        return { text: "MJ", bg: "bg-indigo-500/10 text-indigo-400 border-indigo-500/25" };
+        return { text: "MJ", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "kling":
-        return { text: "KL", bg: "bg-rose-500/10 text-rose-400 border-rose-500/25" };
+        return { text: "KL", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "vidu":
-        return { text: "VD", bg: "bg-cyan-500/10 text-cyan-400 border-cyan-500/25" };
+        return { text: "VD", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "minimax":
-        return { text: "MX", bg: "bg-pink-500/10 text-pink-400 border-pink-500/25" };
+        return { text: "MX", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "ideogram":
-        return { text: "ID", bg: "bg-yellow-500/10 text-yellow-400 border-yellow-500/25" };
+        return { text: "ID", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "luma":
-        return { text: "LM", bg: "bg-teal-500/10 text-teal-400 border-teal-500/25" };
+        return { text: "LM", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "alibaba":
-        return { text: "AL", bg: "bg-sky-500/10 text-sky-400 border-sky-500/25" };
+        return { text: "AL", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "leonardoai":
-        return { text: "LE", bg: "bg-violet-500/10 text-violet-400 border-violet-500/25" };
+        return { text: "LE", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       case "stability":
-        return { text: "SD", bg: "bg-fuchsia-500/10 text-fuchsia-400 border-fuchsia-500/25" };
+        return { text: "SD", bg: "bg-surface-3 text-ink-2 border-line-strong" };
       default:
         const name = provider ? provider.toUpperCase() : "AI";
         return { text: name.substring(0, 2), bg: "bg-primary/10 text-primary border-primary/25" };
@@ -563,9 +563,9 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
   }
 
   const getIconColor = (family) => {
-    if (family.id.includes("kling")) return "bg-blue-500/10 text-blue-400 border-blue-500/10";
-    if (family.id.includes("veo")) return "bg-purple-500/10 text-purple-400 border-purple-500/10";
-    if (family.id.includes("sora")) return "bg-rose-500/10 text-rose-400 border-rose-500/10";
+    if (family.id.includes("kling")) return "bg-surface-3 text-ink-2 border-line-strong";
+    if (family.id.includes("veo")) return "bg-surface-3 text-ink-2 border-line-strong";
+    if (family.id.includes("sora")) return "bg-surface-3 text-ink-2 border-line-strong";
     return "bg-primary/10 text-primary border-primary/10";
   };
 
@@ -578,7 +578,7 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
       key={entry.id}
       aria-pressed={isSelected}
       ref={isSelected ? activeItemRef : null}
-      className={`flex w-full text-left items-center justify-between p-3.5 hover:bg-white/5 rounded-2xl cursor-pointer transition-all border border-transparent hover:border-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${isSelected ? "bg-white/5 border-white/5" : ""}`}
+      className={`flex w-full text-left items-center justify-between p-3.5 hover:bg-white/5 rounded-2xl cursor-pointer transition-all border border-transparent hover:border-line focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${isSelected ? "bg-white/5 border-line" : ""}`}
       onClick={(e) => {
         e.stopPropagation();
         onSelect(entry, activeCategory.id);
@@ -587,7 +587,7 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
     >
       <div className="flex items-center gap-3.5">
         {PROVIDER_LOGOS[family.provider] ? (
-          <div className="w-8 h-8 rounded-xl border border-white/5 overflow-hidden shrink-0 flex items-center justify-center bg-white/[0.02]">
+          <div className="w-8 h-8 rounded-xl border border-line overflow-hidden shrink-0 flex items-center justify-center bg-white/[0.02]">
             <img
               src={PROVIDER_LOGOS[family.provider]}
               alt={family.provider_name}
@@ -602,12 +602,12 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
           </div>
         )}
         <div className="flex flex-col gap-0.5 min-w-0">
-          <span className="text-xs font-bold text-white tracking-tight truncate">
+          <span className="text-xs font-bold text-ink-1 tracking-tight truncate">
             {label}
           </span>
           <div className="flex items-center gap-1.5">
             {selectedProvider === "all" && family.provider_name && (
-              <span className="text-[9px] text-white/40">
+              <span className="text-[9px] text-ink-3">
                 {family.provider_name}
               </span>
             )}
@@ -622,14 +622,14 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
   return (
     <div className="flex gap-4 h-full max-h-[70vh] min-h-[350px]">
       {/* Left Sidebar: Provider tabs */}
-      <div className="flex flex-col gap-2.5 items-center pr-2 border-r border-white/5 shrink-0 select-none overflow-y-auto custom-scrollbar w-14 pt-0.5">
+      <div className="flex flex-col gap-2.5 items-center pr-2 border-r border-line shrink-0 select-none overflow-y-auto custom-scrollbar w-14 pt-0.5">
         <button
           type="button"
           onClick={() => setSelectedProvider("all")}
           className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all flex-shrink-0 cursor-pointer ${
             selectedProvider === "all"
               ? "bg-white/10 text-yellow-400 border-yellow-500/30 shadow-md scale-105"
-              : "bg-white/[0.02] text-white/50 border-white/[0.03] hover:bg-white/5 hover:text-white"
+              : "bg-white/[0.02] text-ink-3 border-line hover:bg-white/5 hover:text-ink-1"
           }`}
           title={copy.providers.allProviders}
         >
@@ -650,7 +650,7 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
               className={`w-8 h-8 flex-shrink-0 rounded-full flex items-center justify-center overflow-hidden font-black text-[10px] border transition-all cursor-pointer ${
                 isSelected
                   ? `${style.bg} scale-105 shadow-md shadow-black/10`
-                  : "bg-white/[0.02] text-white/40 border-white/[0.02] hover:bg-white/5 hover:text-white/80"
+                  : "bg-white/[0.02] text-ink-3 border-line hover:bg-white/5 hover:text-ink-2"
               }`}
               title={p.name}
             >
@@ -670,7 +670,7 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
 
       {/* Right Pane: Search + Lists */}
       <div className="flex-1 flex flex-col gap-2 min-w-0">
-        <div className="px-1 pb-2 border-b border-white/5 shrink-0 space-y-2">
+        <div className="px-1 pb-2 border-b border-line shrink-0 space-y-2">
           <div className="flex gap-1.5 overflow-x-auto custom-scrollbar pb-0.5">
             {modelCategories.map((category) => (
               <button
@@ -683,14 +683,14 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
                 className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10px] font-bold transition-colors border ${
                   selectedCategory === category.id
                     ? "bg-primary/15 text-primary border-primary/30"
-                    : "bg-white/[0.02] text-white/50 border-white/[0.04] hover:bg-white/5 hover:text-white"
+                    : "bg-white/[0.02] text-ink-3 border-line hover:bg-white/5 hover:text-ink-1"
                 }`}
               >
                 {category.label}
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-3 bg-white/5 rounded-xl px-4 py-2 border border-white/5 focus-within:border-primary/50 transition-colors">
+          <div className="flex items-center gap-3 bg-white/5 rounded-xl px-4 py-2 border border-line focus-within:border-primary/50 transition-colors">
             <svg
               width="14"
               height="14"
@@ -713,7 +713,7 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
                 if (value.trim()) setSelectedProvider("all");
               }}
               onClick={(e) => e.stopPropagation()}
-              className="bg-transparent border-none text-xs text-white focus:ring-0 w-full p-0 outline-none"
+              className="bg-transparent border-none text-xs text-ink-1 focus:ring-0 w-full p-0 outline-none"
             />
           </div>
         </div>
@@ -721,7 +721,7 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
         <div className="text-xs font-bold text-secondary px-2 py-1 shrink-0 flex items-center justify-between">
           <span>{activeCategory.label} models</span>
           {selectedProvider !== "all" && (
-            <span className="text-[10px] bg-white/5 px-2 py-0.5 rounded text-white/60">
+            <span className="text-[10px] bg-white/5 px-2 py-0.5 rounded text-ink-3">
               {availableProviders.find(p => p.id === selectedProvider)?.name || selectedProvider}
             </span>
           )}
@@ -729,22 +729,22 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
         
         <div className="flex flex-col gap-1.5 overflow-y-auto custom-scrollbar pr-1 pb-2 flex-1">
           {filtered.length === 0 ? (
-            <div className="text-xs text-white/30 text-center py-6">
+            <div className="text-xs text-ink-3 text-center py-6">
               No models found
             </div>
           ) : (
             <>
               {mainEntries.map((entry) => renderItem(entry))}
               {Object.values(seedanceToolsByGroup).some((entries) => entries.length > 0) && (
-                <details open={Boolean(search.trim()) || Boolean(selectedTool)} className="mt-2 border-t border-white/5 pt-2">
-                  <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-white/50">
+                <details open={Boolean(search.trim()) || Boolean(selectedTool)} className="mt-2 border-t border-line pt-2">
+                  <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-ink-3">
                     {copy.seedance.tools}
                   </summary>
                   {["continueGenerated", "removeWatermark"].map((group) => {
                     const entries = seedanceToolsByGroup[group].filter(Boolean);
                     return entries.length > 0 && (
                       <div key={group} role="group" aria-label={copy.seedance[group]} className="pt-2">
-                        <p className="px-3 pb-1 text-[11px] font-semibold text-white/60">{copy.seedance[group]}</p>
+                        <p className="px-3 pb-1 text-[11px] font-semibold text-ink-3">{copy.seedance[group]}</p>
                         {entries.map((entry) => renderItem(entry, seedanceToolLabel(getSeedanceToolConfiguration(entry.defaultVariant.model.id), copy)))}
                       </div>
                     );
@@ -752,9 +752,9 @@ function ModelDropdown({ selectedModel, onSelect, onClose, copy = en }) {
                 </details>
               )}
               {veoTools.length > 0 && (
-                <details open={Boolean(search.trim()) || Boolean(selectedVeoTool)} className="mt-2 border-t border-white/5 pt-2">
-                  <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-white/50">{copy.veo.tools}</summary>
-                  <p className="px-3 pb-2 text-[11px] text-white/45">{copy.veo.toolsHelp}</p>
+                <details open={Boolean(search.trim()) || Boolean(selectedVeoTool)} className="mt-2 border-t border-line pt-2">
+                  <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-ink-3">{copy.veo.tools}</summary>
+                  <p className="px-3 pb-2 text-[11px] text-ink-3">{copy.veo.toolsHelp}</p>
                   {veoTools.filter(Boolean).map((entry) => renderItem(
                     entry, copy.veo.toolNames[getVeoToolConfiguration(entry.defaultVariant.model.id).key],
                   ))}
@@ -854,12 +854,15 @@ export default function VideoStudio({
   // ── generation / canvas ──
   const [videoTaskCatalog, setVideoTaskCatalog] = useState([]);
   const [videoTaskModelId, setVideoTaskModelId] = useState(null);
+  const videoCatalogInitializedRef = useRef(false);
   const [videoTaskCatalogLoading, setVideoTaskCatalogLoading] = useState(true);
   const [videoTaskCatalogError, setVideoTaskCatalogError] = useState(null);
-  const [videoCatalogRetry, setVideoCatalogRetry] = useState(0);
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState(null);
+  const [timedOutTaskId, setTimedOutTaskId] = useState(null);
   const [fullscreenUrl, setFullscreenUrl] = useState(null);
+  const [failedFullscreenUrl, setFailedFullscreenUrl] = useState(null);
+  const [failedHistoryUrls, setFailedHistoryUrls] = useState(() => new Set());
   const [canvasUrl, setCanvasUrl] = useState(null);
   const [canvasModel, setCanvasModel] = useState(null);
   const [showCanvas, setShowCanvas] = useState(false);
@@ -926,6 +929,15 @@ export default function VideoStudio({
   const isHistoryLoading = useAccountHistory && studioHistory.loading;
   const selectedTaskModel = videoTaskCatalog.find((model) => model.logicalModelId === videoTaskModelId) || null;
   const isLocalMockVideoModel = selectedTaskModel?.logicalModelId.startsWith("local-mock-") === true;
+  const selectedVideoAdapter = selectedTaskModel
+    ? videoModelCatalog.variantById.get(selectedTaskModel.logicalModelId)
+    : null;
+  const isVideoAdapterCompatible = isLocalMockVideoModel || Boolean(
+    selectedVideoAdapter
+      && selectedVideoAdapter.mode === "t2v"
+      && selectedTaskModel.parameterSchemaVersion === 1
+      && selectedTaskModel.capabilityTemplate === null,
+  );
   const taskDurationSeconds = isLocalMockVideoModel ? 1 : selectedDuration;
   const taskFps = isLocalMockVideoModel ? 1 : selectedFps;
   const taskDurationMs = Math.round(Number(taskDurationSeconds) * 1000);
@@ -942,14 +954,19 @@ export default function VideoStudio({
     const controller = new AbortController();
     setVideoTaskCatalogLoading(true);
     setVideoTaskCatalogError(null);
-    setVideoTaskCatalog([]);
-    setVideoTaskModelId(null);
     getVideoTaskCatalog({ signal: controller.signal })
       .then((models) => {
         if (controller.signal.aborted) return;
         setVideoTaskCatalog(models);
-        setVideoTaskModelId((current) => current && models.some((model) => model.logicalModelId === current)
-          ? current : models[0]?.logicalModelId || null);
+        setVideoTaskModelId((current) => {
+          if (current && models.some((model) => model.logicalModelId === current)) return current;
+          if (!videoCatalogInitializedRef.current) {
+            if (models.length === 0) return null;
+            videoCatalogInitializedRef.current = true;
+            return models[0].logicalModelId;
+          }
+          return null;
+        });
       })
       .catch((error) => {
         if (!controller.signal.aborted && error.name !== "AbortError") {
@@ -961,7 +978,7 @@ export default function VideoStudio({
         if (!controller.signal.aborted) setVideoTaskCatalogLoading(false);
       });
     return () => controller.abort();
-  }, [apiKey, accountId, videoCatalogRetry]);
+  }, [apiKey, accountId]);
 
   // See ImageStudio's handleDeleteEntry: when historyItems is server-backed
   // (White Label / backfilled sessions), localHistory isn't what's rendered,
@@ -1835,6 +1852,11 @@ export default function VideoStudio({
     setPrompt(e.target.value);
   };
 
+  const applyStarterPrompt = useCallback((starter) => {
+    setPrompt(starter);
+    textareaRef.current?.focus?.();
+  }, []);
+
   // ── image upload ─────────────────────────────────────────────────────────
   const handleImageFileChange = async (e) => {
     const files = Array.from(e.target.files);
@@ -2091,8 +2113,10 @@ export default function VideoStudio({
       toast.error(copy.errors.waitForCurrentUpload);
       return;
     }
-    if (videoTaskCatalogLoading || videoTaskCatalogError || !selectedTaskModel) {
-      setGenerateError(videoTaskCatalogError || (videoTaskCatalogLoading ? "VIDEO_CATALOG_LOADING" : "VIDEO_MODEL_NOT_IN_CATALOG"));
+    if (videoTaskCatalogLoading || videoTaskCatalogError || !selectedTaskModel || !isVideoAdapterCompatible) {
+      setGenerateError(videoTaskCatalogError || (videoTaskCatalogLoading
+        ? "VIDEO_CATALOG_LOADING"
+        : !selectedTaskModel ? "VIDEO_MODEL_NOT_IN_CATALOG" : "VIDEO_MODEL_ADAPTER_UNSUPPORTED"));
       return;
     }
     const trimmedPrompt = prompt.trim();
@@ -2109,6 +2133,7 @@ export default function VideoStudio({
     onGenerationStart?.();
     setGenerating(true);
     setGenerateError(null);
+    setTimedOutTaskId(null);
 
     try {
         videoTaskControllerRef.current?.abort();
@@ -2146,7 +2171,15 @@ export default function VideoStudio({
     } catch (e) {
       if (e?.name === "AbortError" || videoTaskControllerRef.current?.signal.aborted) return;
       console.error("[VideoStudio]", e);
-      const errMsg = formatErrorMessage(e, copy.errors.videoGenerationFailed);
+      const timedOut = e?.code === "TASK_POLL_TIMEOUT";
+      setTimedOutTaskId(timedOut ? e.taskId || null : null);
+      const errMsg = e?.code === "TASK_NOT_DISPATCHED"
+        ? copy.errors.taskNotDispatched
+        : timedOut
+          ? (locale === "zh"
+            ? "等待视频结果超时，但任务可能仍在上游处理中。请先打开资产页查看，不要重复提交。"
+            : "Waiting for the video timed out, but the task may still be processing upstream. Check Assets before submitting again.")
+          : formatErrorMessage(e, copy.errors.videoGenerationFailed);
       setGenerateError(errMsg);
       if (onGenerationError) onGenerationError(errMsg);
       else toast.error(errMsg);
@@ -2295,32 +2328,81 @@ export default function VideoStudio({
       className="w-full h-full flex flex-col items-center justify-center bg-app-bg relative overflow-hidden"
     >
       {/* ── CENTRAL GALLERY AREA ── */}
-      <div className="flex-1 w-full max-w-7xl mx-auto overflow-y-auto custom-scrollbar pb-40 lg:pb-32 px-2">
+      <div className="min-h-0 flex-1 w-full max-w-7xl mx-auto overflow-y-auto custom-scrollbar pb-4 md:pb-40 lg:pb-32 px-2">
+        <div className="mx-auto w-full max-w-[1124px] px-2 pt-4 md:px-4">
+          <div className="mb-4 flex flex-wrap items-end justify-between gap-3 border-b border-line pb-3.5">
+            <div>
+              <h1 className="text-[19px] font-semibold leading-tight tracking-[-0.02em] text-ink-1">
+                {locale === "zh" ? "视频工作室" : "Video Studio"}
+              </h1>
+              <p className="mt-1.5 font-mono text-[10px] tracking-[0.04em] text-ink-3">
+                {isHistoryLoading
+                  ? (locale === "zh" ? "正在读取作品…" : "Loading works…")
+                  : (locale === "zh" ? `${history.length} 件作品` : `${history.length} ${history.length === 1 ? "work" : "works"}`)}
+              </p>
+            </div>
+          </div>
+        </div>
         {useAccountHistory && studioHistory.error && (
-          <div role="alert" className="mt-4 text-center text-sm text-red-300">
+          <div role="alert" className="mt-4 text-center text-sm text-danger">
             {locale === "zh" ? "账号历史加载失败，不会显示本地历史。" : "Account history could not be loaded. Local history is not used."}
             <button type="button" className="ml-2 underline" disabled={isHistoryLoading} onClick={() => void studioHistory.retry()}>
               {locale === "zh" ? "重试" : "Retry"}
             </button>
           </div>
         )}
-        {isHistoryLoading && <div role="status" className="py-4 text-center text-sm text-white/60">{locale === "zh" ? "正在加载历史…" : "Loading history…"}</div>}
+        {isHistoryLoading && <div role="status" className="py-4 text-center text-sm text-ink-3">{locale === "zh" ? "正在加载历史…" : "Loading history…"}</div>}
         {generateError && (
-          <div role="alert" className="mt-4 text-center text-sm text-red-300">
-            {generateError}
-            <button type="button" className="ml-2 underline" disabled={generating || mediaUploading || videoTaskCatalogLoading || !selectedTaskModel} onClick={handleGenerate}>{locale === "zh" ? "重试生成" : "Retry generation"}</button>
+          <div role="alert" className="mt-4 text-center text-sm text-danger">
+            <p>{generateError}</p>
+            {timedOutTaskId && (
+              <p className="mt-2 text-xs text-amber-200/90">
+                {locale === "zh" ? `任务 ID：${timedOutTaskId}` : `Task ID: ${timedOutTaskId}`}
+                <a
+                  href={`${locale === "zh" ? "/zh" : ""}/studio/assets`}
+                  className="ml-2 underline text-primary hover:text-primary"
+                >
+                  {locale === "zh" ? "打开资产页回查" : "Open Assets to check"}
+                </a>
+              </p>
+            )}
+            <button type="button" className="ml-2 mt-2 underline" disabled={generating || mediaUploading || videoTaskCatalogLoading || !selectedTaskModel} onClick={handleGenerate}>{locale === "zh" ? "重新提交生成" : "Submit a new generation"}</button>
           </div>
         )}
         {history.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 w-full pt-4 animate-fade-in-up">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 w-full pt-4 animate-fade-in-up">
             {history.map((entry, idx) => {
               const isSeedance2 = isContinuationSourceModel("seedance-2-extend", entry.model);
+              // 服务端明确标记过期与浏览器加载失败分开呈现，避免把全部失败都归因为到期。
+              const unavailable = entry.assetAvailable === false;
+              const mediaUnavailable = Boolean(entry.url) && failedHistoryUrls.has(entry.url);
+              const resultUnavailable = unavailable || mediaUnavailable;
+              const unavailableLabel = unavailable
+                ? copy.gallery.expiredResult
+                : copy.gallery.resultUnavailable;
               return (
                 <div
                   key={entry.id || idx}
-                  className="relative group rounded-lg overflow-hidden border border-white/10 bg-[#0a0a0a] shadow-xl hover:border-primary/50 transition-all duration-300 flex flex-col cursor-pointer"
-                  onClick={() => setFullscreenUrl(entry.url)}
+                  className={`relative group rounded-lg overflow-hidden border border-line bg-surface-1 shadow-xl transition-all duration-300 flex flex-col ${resultUnavailable ? "" : "hover:border-primary/50 cursor-pointer"}`}
+                  onClick={() => {
+                    if (resultUnavailable) return;
+                    setFailedFullscreenUrl(null);
+                    setFullscreenUrl(entry.url);
+                  }}
                 >
+                  {resultUnavailable ? (
+                    <div
+                      role="img"
+                      aria-label={unavailableLabel}
+                      className="w-full aspect-video bg-black/40 flex flex-col items-center justify-center gap-2 px-3 text-center"
+                    >
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-ink-3" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9" />
+                        <path d="M12 7v5M12 16h.01" />
+                      </svg>
+                      <span className="text-[11px] leading-relaxed text-ink-3">{unavailableLabel}</span>
+                    </div>
+                  ) : (
                   <video
                     src={entry.url}
                     className="w-full aspect-video object-cover bg-black/40 hover:opacity-80 transition-opacity"
@@ -2328,14 +2410,17 @@ export default function VideoStudio({
                     loop
                     muted
                     playsInline
+                    onError={() => setFailedHistoryUrls((urls) => new Set(urls).add(entry.url))}
                     onMouseOver={(e) => e.target.play()}
                     onMouseOut={(e) => {
                       e.target.pause();
                       e.target.currentTime = 0;
                     }}
                   />
+                  )}
                   
-                  {/* Overlay actions */}
+                  {/* unavailable placeholders do not expose actions that would retry a known-broken result URL */}
+                  {!resultUnavailable && (
                   <div className="absolute top-2 right-2 hidden md:flex flex-col gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                     <GenerationCopyButtons
                       prompt={entry.prompt}
@@ -2348,7 +2433,7 @@ export default function VideoStudio({
                         e.stopPropagation();
                         downloadFile(entry.url, `video-${entry.id || idx}.mp4`);
                       }}
-                      className="p-2 bg-black/60 backdrop-blur-md rounded-full text-white hover:bg-primary hover:text-black transition-all border border-white/10"
+                      className="p-2 bg-black/60 rounded-full text-ink-1 hover:bg-primary hover:text-cyan-ink transition-all border border-line"
                     >
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                         <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" />
@@ -2362,7 +2447,7 @@ export default function VideoStudio({
                           e.stopPropagation();
                           handleExtend(entry.id, entry.model);
                         }}
-                        className="p-2 bg-black/60 backdrop-blur-md rounded-full text-white hover:bg-primary hover:text-black transition-all border border-white/10"
+                        className="p-2 bg-black/60 rounded-full text-ink-1 hover:bg-primary hover:text-cyan-ink transition-all border border-line"
                       >
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                           <path d="M5 12h14M12 5l7 7-7 7" />
@@ -2376,7 +2461,7 @@ export default function VideoStudio({
                         e.stopPropagation();
                         requestDelete(entry, idx);
                       }}
-                      className="p-2 bg-black/60 backdrop-blur-md rounded-full text-red-400 hover:bg-red-500 hover:text-white transition-all border border-white/10"
+                      className="p-2 bg-black/60 rounded-full text-danger hover:bg-danger hover:text-ink-1 transition-all border border-line"
                     >
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                         <polyline points="3 6 5 6 21 6" />
@@ -2386,6 +2471,9 @@ export default function VideoStudio({
                       </svg>
                     </button>
                   </div>
+                  )}
+                  {!resultUnavailable && (
+                  <div>
                   <MobileGenerationActions
                     prompt={entry.prompt}
                     onCopyError={onGenerationError}
@@ -2411,10 +2499,12 @@ export default function VideoStudio({
                       },
                     ]}
                   />
+                  </div>
+                  )}
 
                   {/* Prompt & Details */}
-                  <div className="p-3 bg-black/80 backdrop-blur-sm border-t border-white/5 flex-1 flex flex-col justify-between gap-2">
-                    <p className="text-white/70 text-xs line-clamp-3 leading-relaxed" title={entry.prompt}>
+                  <div className="p-3 bg-black/80 border-t border-line flex-1 flex flex-col justify-between gap-2">
+                    <p className="text-ink-2 text-xs line-clamp-3 leading-relaxed" title={entry.prompt}>
                       {entry.prompt || copy.gallery.noPromptProvided}
                     </p>
                     <div className="flex items-center justify-between mt-1 flex-wrap gap-1">
@@ -2424,10 +2514,10 @@ export default function VideoStudio({
                         </span>
                         <div className="flex gap-2">
                           {entry.resolution && (
-                            <span className="text-[10px] text-white/40">{entry.resolution}</span>
+                            <span className="text-[10px] text-ink-3">{entry.resolution}</span>
                           )}
                           {entry.duration && (
-                            <span className="text-[10px] text-white/40">{entry.duration}s</span>
+                            <span className="text-[10px] text-ink-3">{entry.duration}s</span>
                           )}
                         </div>
                       </div>
@@ -2438,51 +2528,38 @@ export default function VideoStudio({
             })}
           </div>
         ) : !isHistoryLoading && !(useAccountHistory && studioHistory.error) ? (
-          <div className="flex flex-col items-center justify-center h-full animate-fade-in-up transition-all duration-700 min-h-[50vh]">
-            {/* Overlapping floating cards */}
-            <div className="flex items-center justify-center gap-1.5 md:gap-3 mb-10 select-none scale-90 sm:scale-100">
-              <div className="w-18 h-22 sm:w-24 sm:h-28 rounded-2xl border border-white/10 shadow-2xl -rotate-[12deg] transform hover:rotate-0 hover:scale-110 hover:z-20 transition-all duration-300 overflow-hidden bg-white/[0.01] flex-shrink-0">
-                <img
-                  src="https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/sdxl-image.avif"
-                  alt={copy.creativeAssets.asset1}
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="w-18 h-22 sm:w-24 sm:h-28 rounded-2xl border border-white/10 shadow-2xl -rotate-[4deg] transform hover:rotate-0 hover:scale-110 hover:z-20 transition-all duration-300 overflow-hidden bg-white/[0.01] -ml-3 sm:-ml-4 flex-shrink-0">
-                <img
-                  src="https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/chroma-image.avif"
-                  alt={copy.creativeAssets.asset2}
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="w-18 h-18 sm:w-24 sm:h-24 rounded-full border border-white/10 shadow-2xl rotate-[6deg] transform hover:rotate-0 hover:scale-110 hover:z-20 transition-all duration-300 overflow-hidden bg-white/[0.01] -ml-3 sm:-ml-4 flex-shrink-0">
-                <img
-                  src="https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/neta-lumina.avif"
-                  alt={copy.creativeAssets.asset3}
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="w-18 h-22 sm:w-24 sm:h-28 rounded-2xl border border-white/10 shadow-2xl rotate-[12deg] transform hover:rotate-0 hover:scale-110 hover:z-20 transition-all duration-300 overflow-hidden bg-white/[0.01] -ml-3 sm:-ml-4 flex-shrink-0">
-                <img
-                  src="https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/perfect-pony-xl.avif"
-                  alt={copy.creativeAssets.asset4}
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            </div>
-
-            <h1 className="text-2xl sm:text-4xl md:text-5xl font-extrabold tracking-tight mb-4 text-center px-4 flex flex-col items-center">
-              {!selectedTool && !selectedVeoTool && <span className="text-white font-black uppercase text-xl sm:text-3xl tracking-wide mb-1 opacity-90">{copy.empty.heading}</span>}
-              <span className="text-[#22d3ee] font-black uppercase text-2xl sm:text-4xl sm:mt-1 tracking-tight">
-                {selectedPickerLabel}
-              </span>
-            </h1>
+          <div className="flex flex-col items-center justify-center gap-0 px-3 py-12 text-center animate-fade-in-up transition-all duration-700 min-h-[30vh] md:min-h-[50vh] md:py-[72px]" data-video-studio-empty-state>
             {!selectedTool && !selectedVeoTool && (
-              <p className="text-white/40 text-xs sm:text-sm font-medium tracking-wide text-center max-w-lg leading-relaxed px-4">
-                {groupedConfiguration
-                  ? getVideoModeDescription(selectedVariant.model, selectedWorkflowId, groupCopy)
-                  : copy.empty.subtitle}
-              </p>
+              <span className="max-w-full font-serif text-base italic leading-[1.2] tracking-[0.01em] text-ink-2 sm:text-[19px]">
+                {copy.empty.kicker}
+              </span>
+            )}
+            <h1 className="mt-2.5 max-w-full text-[28px] font-bold leading-[1.2] tracking-[-0.02em] text-ink-1 sm:text-[40px]">
+              {!selectedTool && !selectedVeoTool
+                ? copy.empty.title
+                : selectedPickerLabel}
+            </h1>
+            <p className="mt-3.5 max-w-[440px] text-[12.5px] leading-[1.8] text-ink-3 sm:text-[13px]">
+              {groupedConfiguration
+                ? getVideoModeDescription(selectedVariant.model, selectedWorkflowId, groupCopy)
+                : copy.empty.subtitle}
+            </p>
+            {!selectedTool && !selectedVeoTool && (
+              <>
+                <div className="mt-[30px] flex max-w-[560px] flex-wrap justify-center gap-2.5">
+                  {Array.isArray(copy.empty.starters) && copy.empty.starters.map((starter) => (
+                    <button
+                      key={starter}
+                      type="button"
+                      onClick={() => applyStarterPrompt(starter)}
+                      className="group inline-flex h-[38px] items-center gap-2 rounded-[10px] border border-white/[0.07] bg-[#14171a] px-3 text-xs text-ink-2 transition-colors hover:border-primary/40 hover:bg-[#191d21] hover:text-ink-1 sm:h-10 sm:px-[15px] sm:text-[12.5px]"
+                    >
+                      <span aria-hidden="true" className="text-[13px] leading-none text-ink-3 transition-colors group-hover:text-cyan-hi">✧</span>
+                      {starter}
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
           </div>
         ) : null}
@@ -2495,33 +2572,6 @@ export default function VideoStudio({
 
       {/* ── BOTTOM PROMPT BAR ── */}
       <PromptComposer>
-          <div
-            role={videoTaskCatalogError || (!videoTaskCatalogLoading && !selectedTaskModel) ? "alert" : "status"}
-            aria-live="polite"
-            className="flex flex-wrap items-center gap-2 text-xs text-amber-200"
-            data-video-catalog-status
-          >
-            <span>
-              {videoTaskCatalogLoading
-                ? locale === "zh" ? "正在加载视频模型目录…" : "Loading video model catalog…"
-                : videoTaskCatalogError
-                  ? locale === "zh" ? "视频模型目录加载失败，暂不能生成。" : "Video model catalog failed to load; generation is unavailable."
-                  : !selectedTaskModel
-                    ? locale === "zh" ? "视频模型目录为空，暂无文生视频模型。本地 Mock 测试需在启动器中显式设置 PAINTTRACK_LOCAL_MOCK_ROUTING=1 后重启；页面不会自动补充 Mock。" : "The video model catalog is empty. Local Mock testing requires restarting the launcher with PAINTTRACK_LOCAL_MOCK_ROUTING=1 explicitly enabled; no automatic Mock fallback is used."
-                    : locale === "zh" ? `已加载 ${videoTaskCatalog.length} 个文生视频模型。` : `${videoTaskCatalog.length} text-to-video models loaded.`}
-            </span>
-            {(videoTaskCatalogLoading || videoTaskCatalogError || !selectedTaskModel) && (
-              <code>{videoTaskCatalogError || (videoTaskCatalogLoading ? "VIDEO_CATALOG_LOADING" : "VIDEO_CATALOG_EMPTY")}</code>
-            )}
-            <button
-              type="button"
-              className="underline disabled:opacity-50"
-              disabled={videoTaskCatalogLoading || generating}
-              onClick={() => setVideoCatalogRetry((value) => value + 1)}
-            >
-              {locale === "zh" ? "刷新视频模型" : "Refresh video models"}
-            </button>
-          </div>
           <div className="flex flex-col gap-3">
             {/* Inline list of uploaded media files */}
             <div className="flex items-start gap-2.5 flex-wrap">
@@ -2740,10 +2790,10 @@ export default function VideoStudio({
           {selectedVeoTool ? (
             <div className="mx-3 rounded-lg border border-primary/10 bg-primary/5 px-3 py-2">
               {selectedVeoSource ? (
-                <label className="flex min-w-0 items-center gap-3 text-xs text-white/70">
+                <label className="flex min-w-0 items-center gap-3 text-xs text-ink-2">
                   <span className="shrink-0">{copy.veo.sourceVideo}</span>
                   <select
-                    className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#17191c] px-2 py-2 text-xs text-white"
+                    className="min-w-0 flex-1 rounded-lg border border-line bg-surface-2 px-2 py-2 text-xs text-ink-1"
                     value={selectedVeoSource.requestId}
                     onChange={(event) => setSelectedVeoSourceId(event.target.value)}
                   >
@@ -2753,7 +2803,7 @@ export default function VideoStudio({
                   </select>
                 </label>
               ) : (
-                <p className="text-xs text-white/60">{copy.veo.sourceHelp[selectedVeoTool.key]}</p>
+                <p className="text-xs text-ink-3">{copy.veo.sourceHelp[selectedVeoTool.key]}</p>
               )}
             </div>
           ) : isExtendMode && (
@@ -2775,13 +2825,13 @@ export default function VideoStudio({
           )}
 
           {groupedConfiguration && selectedVariant.model.aspectRatioMode === "inherited" && (
-            <p className="px-2 text-[10px] text-white/40">{groupCopy.inheritedFormat}</p>
+            <p className="px-2 text-[10px] text-ink-3">{groupCopy.inheritedFormat}</p>
           )}
           {groupedConfiguration && selectedWorkflowId === "extend_uploaded_video" && groupedResolution.options.length === 0 && (
-            <p className="px-2 text-[10px] text-white/40">{groupCopy.inheritedVideoResolution}</p>
+            <p className="px-2 text-[10px] text-ink-3">{groupCopy.inheritedVideoResolution}</p>
           )}
           {groupedResolution?.label && (
-            <p className="px-2 text-[10px] text-white/40">{groupCopy.resolutionUnknown}</p>
+            <p className="px-2 text-[10px] text-ink-3">{groupCopy.resolutionUnknown}</p>
           )}
 
           {/* Bottom row: controls + generate */}
@@ -2806,7 +2856,7 @@ export default function VideoStudio({
                           className={`w-full h-full object-contain ${invertLogos.includes(selectedModelProvider) ? "invert" : ""}`} 
                         />
                       ) : (
-                        <span className="text-[9px] font-bold text-black uppercase">V</span>
+                        <span className="text-[9px] font-bold text-cyan-ink uppercase">V</span>
                       );
                     })()}
                 </div>
@@ -2828,15 +2878,31 @@ export default function VideoStudio({
                       value={videoTaskModelId || ""}
                       disabled={videoTaskCatalogLoading || videoTaskCatalog.length === 0}
                       onChange={(event) => {
-                        setVideoTaskModelId(event.target.value);
+                        const model = videoTaskCatalog.find((entry) => entry.logicalModelId === event.target.value);
+                        if (!model) return;
+                        const compatible = model.logicalModelId.startsWith("local-mock-")
+                          || (videoModelCatalog.variantById.get(model.logicalModelId)?.mode === "t2v"
+                            && model.parameterSchemaVersion === 1
+                            && model.capabilityTemplate === null);
+                        if (!compatible) return;
+                        setVideoTaskModelId(model.logicalModelId);
                         setOpenDropdown(null);
                       }}
-                      className="w-full bg-[#17191c] px-2 py-2 text-xs text-white"
+                      className="w-full bg-surface-2 px-2 py-2 text-xs text-ink-1"
                     >
+                      {!videoTaskModelId && <option value="">{locale === "zh" ? "请选择模型" : "Select a model"}</option>}
                       {videoTaskCatalog.length === 0 && <option value="">{locale === "zh" ? "暂无文生视频模型" : "No video models"}</option>}
-                      {videoTaskCatalog.map((model) => (
-                        <option key={model.logicalModelId} value={model.logicalModelId}>{model.displayName} ({model.logicalModelId})</option>
-                      ))}
+                      {videoTaskCatalog.map((model) => {
+                        const compatible = model.logicalModelId.startsWith("local-mock-")
+                          || (videoModelCatalog.variantById.get(model.logicalModelId)?.mode === "t2v"
+                            && model.parameterSchemaVersion === 1
+                            && model.capabilityTemplate === null);
+                        return (
+                          <option key={model.logicalModelId} value={model.logicalModelId} disabled={!compatible}>
+                            {model.displayName} ({model.logicalModelId}){!compatible ? (locale === "zh" ? " · 未适配" : " · unsupported") : ""}
+                          </option>
+                        );
+                      })}
                     </select>
                   </PromptPopover>
                 )}
@@ -2871,7 +2937,7 @@ export default function VideoStudio({
                       onClick={(event) => event.stopPropagation()}
                     >
                       <PromptPopoverHeader>{parameter.label}</PromptPopoverHeader>
-                      <label className="flex flex-col gap-2 text-xs text-white/70">
+                      <label className="flex flex-col gap-2 text-xs text-ink-2">
                         <span>{parameter.inputLabel}</span>
                         <input
                           type="number"
@@ -2881,10 +2947,10 @@ export default function VideoStudio({
                           aria-describedby={`${taskParameterHelpId}-${parameter.key}`}
                           disabled={taskParametersDisabled || isLocalMockVideoModel}
                           onChange={(event) => parameter.onChange(event.target.value)}
-                          className="w-full rounded-lg border border-white/10 bg-[#17191c] px-2 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60"
+                          className="w-full rounded-lg border border-line bg-surface-2 px-2 py-2 text-ink-1 disabled:cursor-not-allowed disabled:opacity-60"
                         />
                       </label>
-                      <p id={`${taskParameterHelpId}-${parameter.key}`} className="mt-3 text-[11px] text-white/60">
+                      <p id={`${taskParameterHelpId}-${parameter.key}`} className="mt-3 text-[11px] text-ink-3">
                         {isLocalMockVideoModel
                           ? locale === "zh" ? "Mock 固定限制：1 秒、1 fps，不可调整；仅用于合成演示。" : "Mock is fixed at 1 second and 1 fps; not adjustable, synthetic demo only."
                           : locale === "zh" ? "时长和帧率按输入提交；具体模型是否支持由服务端校验。" : "Duration and frame rate are submitted as entered; the server validates model support."}
@@ -3015,7 +3081,7 @@ export default function VideoStudio({
                           </PromptMenuItem>
                         ))}
                         {!groupedConfiguration && selectedWorkflow && workflowFamily?.hasBase && (
-                          <div className="mt-2 border-t border-white/[0.05] pt-2">
+                          <div className="mt-2 border-t border-line pt-2">
                             <button
                               type="button"
                               role="menuitemradio"
@@ -3025,7 +3091,7 @@ export default function VideoStudio({
                                 clearWorkflow();
                                 closeWorkflowMenu(true);
                               }}
-                              className="flex min-h-9 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-semibold text-white/40 transition-colors hover:bg-white/[0.04] hover:text-white/70 focus:outline-none focus-visible:bg-white/[0.04] focus-visible:text-white/70"
+                              className="flex min-h-9 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-semibold text-ink-3 transition-colors hover:bg-white/[0.04] hover:text-ink-2 focus:outline-none focus-visible:bg-white/[0.04] focus-visible:text-ink-2"
                             >
                               <svg
                                 width="13"
@@ -3112,7 +3178,7 @@ export default function VideoStudio({
                         {copy.dropdowns.aspectRatio}
                       </PromptPopoverHeader>
                       {aspectRatioHelp && (
-                        <p className="px-3 pb-2 text-[11px] text-white/45">{aspectRatioHelp}</p>
+                        <p className="px-3 pb-2 text-[11px] text-ink-3">{aspectRatioHelp}</p>
                       )}
                       <PromptMenuList>
                         {(groupedConfiguration ? commonOptions.aspectRatios : getCurrentAspectRatios(selectedModel)).map((r) => (
@@ -3151,7 +3217,7 @@ export default function VideoStudio({
                       fill="none"
                       stroke="currentColor"
                       strokeWidth="2"
-                      className="opacity-40 text-white"
+                      className="opacity-40 text-ink-1"
                     >
                       <path d="M5 3l14 9-14 9V3z" />
                     </svg>
@@ -3271,7 +3337,7 @@ export default function VideoStudio({
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="2.5"
-                    className="opacity-40 text-white group-hover:text-[#22d3ee] transition-colors"
+                    className="opacity-40 text-ink-1 group-hover:text-primary transition-colors"
                   >
                     <path d="M12 20h9" />
                     <path d="M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z" />
@@ -3288,7 +3354,7 @@ export default function VideoStudio({
             >
               {generating ? (
                 <>
-                  <span className="animate-spin inline-block text-black">
+                  <span className="animate-spin inline-block text-cyan-ink">
                     ◌
                   </span>{" "}
                   {copy.controls.generating}
@@ -3305,12 +3371,12 @@ export default function VideoStudio({
       {/* ── FULLSCREEN VIDEO MODAL ── */}
       {fullscreenUrl && (
         <div 
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/95 backdrop-blur-sm animate-fade-in"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/95 animate-fade-in"
           onClick={() => setFullscreenUrl(null)}
         >
           <button
             type="button"
-            className="absolute top-6 right-6 p-3 bg-white/10 hover:bg-white/20 rounded-full text-white transition-colors border border-white/10"
+            className="absolute top-6 right-6 p-3 bg-white/10 hover:bg-white/20 rounded-full text-ink-1 transition-colors border border-line"
             onClick={(e) => {
               e.stopPropagation();
               setFullscreenUrl(null);
@@ -3321,14 +3387,26 @@ export default function VideoStudio({
               <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           </button>
-          <video 
-            src={fullscreenUrl} 
-            controls 
-            autoPlay 
-            loop 
-            className="max-w-[95vw] max-h-[95vh] rounded-2xl shadow-2xl object-contain animate-scale-up" 
-            onClick={(e) => e.stopPropagation()}
-          />
+          {failedFullscreenUrl === fullscreenUrl ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="max-w-[min(90vw,32rem)] px-6 py-8 text-center text-sm text-ink-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {copy.gallery.resultUnavailable}
+            </div>
+          ) : (
+            <video
+              src={fullscreenUrl}
+              controls
+              autoPlay
+              loop
+              className="max-w-[95vw] max-h-[95vh] rounded-2xl shadow-2xl object-contain animate-scale-up"
+              onError={() => setFailedFullscreenUrl(fullscreenUrl)}
+              onClick={(e) => e.stopPropagation()}
+            />
+          )}
         </div>
       )}
 
@@ -3352,7 +3430,7 @@ export default function VideoStudio({
         onConfirm={confirmDelete}
         onCancel={cancelDelete}
       />
-      <Toaster position="top-right" containerStyle={{ zIndex: 99999 }} toastOptions={{ duration: 5000, style: { background: '#18181b', color: '#ffffff', border: '1px solid rgba(255,255,255,0.15)', fontSize: '13px', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.6)', maxWidth: '440px', wordBreak: 'break-word', whiteSpace: 'pre-wrap', padding: '12px 16px' } }} />
+      <Toaster position="top-right" containerStyle={{ zIndex: 99999 }} toastOptions={{ duration: 5000, style: { background: 'var(--s2)', color: 'var(--ink-1)', border: '1px solid var(--line-strong)', fontSize: '13px', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.6)', maxWidth: '440px', wordBreak: 'break-word', whiteSpace: 'pre-wrap', padding: '12px 16px' } }} />
     </div>
   );
 }

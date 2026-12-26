@@ -8,7 +8,7 @@ const user = '11111111-1111-4111-8111-111111111111';
 const modelPk = '22222222-2222-4222-8222-222222222222';
 const request = {
     taskType: 'image.generate',
-    payload: { logicalModelId: 'unit-model', prompt: '原子事务测试', aspectRatio: '1:1', size: '1024x1024', outputCount: 1 },
+    payload: { logicalModelId: 'unit-model', prompt: '原子事务测试', aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024', outputCount: 1 },
 };
 
 function routeFor({ snapshot = {}, route = {} } = {}) {

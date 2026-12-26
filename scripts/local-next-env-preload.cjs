@@ -7,6 +7,16 @@ const nextRequire = createRequire(require.resolve('next/dist/bin/next'));
 const envPath = nextRequire.resolve('@next/env');
 nextRequire(envPath);
 const envModule = require.cache[envPath];
+
+// 受控本机运行时打印 Node/V8 实际堆上限，便于区分启动器配置与 Next 子进程实际参数。
+// 只输出内存参数与进程类型，不输出完整命令行或环境变量（其中可能含凭据）。
+if (process.env.PAINTTRACK_LOCAL_CONTROLLED_IMAGE === '1') {
+    const v8 = require('node:v8');
+    const heapLimitMb = Math.round(v8.getHeapStatistics().heap_size_limit / (1024 * 1024));
+    const configured = /(?:^|\s)--max-old-space-size(?:=|\s)(\d+)/.exec(process.env.NODE_OPTIONS || '');
+    const role = /[\\/]next[\\/]dist[\\/]bin[\\/]next(?:\.js)?$/i.test(process.argv[1] || '') ? 'next-cli' : 'node-child';
+    console.error(`LOCAL_NODE_HEAP_DIAGNOSTIC role=${role} pid=${process.pid} heapLimitMb=${heapLimitMb} maxOldSpaceOptionMb=${configured?.[1] || 'not-set'} node=${process.version} arch=${process.arch}`);
+}
 let initialEnv;
 let loaded = false;
 

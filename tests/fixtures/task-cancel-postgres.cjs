@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const { createTaskCancellationService } = require('../../lib/server/tasks/taskCancellation');
 const { createTaskQueryService } = require('../../lib/server/tasks/taskQuery');
+const { createTaskProcessor } = require('../../lib/server/worker/taskExecutor');
+const { createWorker } = require('../../lib/server/worker');
 const queue = require('../../lib/server/worker/taskQueue');
 
 // 两个互不相关的 owner，用来验证取消与查询都严格按 owner 隔离。
@@ -115,12 +117,13 @@ async function runChecks(pool, record, createdTasks, workerPool) {
     );
     record('协作取消只允许当前租约持有者写入且不可重复', 'passed');
 
-    // 6. 租约过期但已登记取消：恢复时必须终结为 cancelled，而不是回队列再执行一次。
+    // 6. 租约过期但已登记取消：恢复器按重试预算重新排队；新租约持有者在派发安全点终结取消。
     const expiredId = await createTask(pool, OWNER_A, 'expired-cancel', createdTasks);
     const expiredClaim = await queue.claimNextTask(workerPool, {
         workerId: 'cancel-fixture-worker',
         leaseSeconds: 30,
         taskType: 'task-cancel-fixture',
+        taskId: expiredId,
     });
     assert.ok(expiredClaim);
     assert.equal(expiredClaim.id, expiredId);
@@ -128,13 +131,53 @@ async function runChecks(pool, record, createdTasks, workerPool) {
     await workerPool.query("UPDATE generation_tasks SET lease_expires_at = now() - interval '1 second' WHERE id=$1",
         [expiredId]);
     await queue.recoverExpiredTasks(workerPool);
-    const recovered = (await pool.query('SELECT status, attempts FROM generation_tasks WHERE id=$1',
+    const recovered = (await pool.query('SELECT status, attempts, cancel_requested_at, lease_token FROM generation_tasks WHERE id=$1',
         [expiredId])).rows[0];
-    assert.equal(recovered.status, 'cancelled');
+    assert.equal(recovered.status, 'queued');
     assert.equal(recovered.attempts, 1);
-    record('租约过期且已请求取消的任务恢复为cancelled而非重新排队', 'passed');
+    assert.ok(recovered.cancel_requested_at);
+    assert.equal(recovered.lease_token, null);
 
-    // 7. 终态不可取消，也不能反过来给终态挂取消意图（CHECK 负例）。
+    let providerSubmissions = 0;
+    const cancellationProvider = {
+        name: 'task-cancel-postgres-no-dispatch',
+        async submit() {
+            providerSubmissions += 1;
+            throw new Error('cancelled task must not reach provider submit');
+        },
+        async query() {
+            throw new Error('cancelled task must not query a provider job');
+        },
+    };
+    const processTask = createTaskProcessor({
+        pool: workerPool,
+        provider: cancellationProvider,
+        workerId: 'cancel-fixture-recovery-worker',
+    });
+    const worker = createWorker({
+        pool: workerPool,
+        workerId: 'cancel-fixture-recovery-worker',
+        leaseSeconds: 30,
+        taskType: 'task-cancel-fixture',
+        onlyTaskId: expiredId,
+        processTask,
+    });
+    const outcome = await worker.runOnce();
+    assert.deepEqual(outcome, { status: 'cancelled', taskId: expiredId });
+    assert.equal(providerSubmissions, 0);
+    const terminal = (await pool.query(
+        'SELECT status, attempts, cancel_requested_at, completed_at, lease_token FROM generation_tasks WHERE id=$1',
+        [expiredId],
+    )).rows[0];
+    assert.equal(terminal.status, 'cancelled');
+    assert.equal(terminal.attempts, 2);
+    assert.ok(terminal.cancel_requested_at);
+    assert.ok(terminal.completed_at);
+    assert.equal(terminal.lease_token, null);
+    assert.equal((await workerPool.query('SELECT id FROM provider_calls WHERE task_id=$1', [expiredId])).rowCount, 0);
+    record('租约过期恢复后新Worker于派发前观察取消并终结，未创建Provider调用', 'passed');
+
+    // 7. 终态不可通过 API 取消；此前收到的取消意图可保留在 succeeded 任务上由执行器夹具覆盖。
     const succeededId = await createTask(pool, OWNER_A, 'succeeded', createdTasks);
     await workerPool.query(
         `UPDATE generation_tasks SET status='succeeded', result='{"kind":"probe","archive":"not_configured"}'::jsonb WHERE id=$1`,
@@ -144,14 +187,11 @@ async function runChecks(pool, record, createdTasks, workerPool) {
         cancel({ ownerId: OWNER_A, taskId: succeededId }),
         (error) => error.code === 'TASK_NOT_CANCELLABLE' && error.status === 409,
     );
-    let constraintCode = null;
-    try {
-        await pool.query('UPDATE generation_tasks SET cancel_requested_at = now() WHERE id=$1', [succeededId]);
-    } catch (error) {
-        constraintCode = error.code;
-    }
-    assert.equal(constraintCode, '23514');
-    record('终态任务拒绝取消且cancel_requested_at约束为负例', 'passed');
+    const unchanged = (await pool.query('SELECT status, cancel_requested_at FROM generation_tasks WHERE id=$1',
+        [succeededId])).rows[0];
+    assert.equal(unchanged.status, 'succeeded');
+    assert.equal(unchanged.cancel_requested_at, null);
+    record('成功终态拒绝新的API取消请求', 'passed');
 }
 
 module.exports = { checkTaskCancellation };

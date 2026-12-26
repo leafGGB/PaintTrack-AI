@@ -1,7 +1,9 @@
 {
   "builder": {
     "title": "构建器",
-    "reset": "重置"
+    "reset": "重置",
+    "customize": "自定义",
+    "collapse": "完成"
   },
   "categoryTabs": {
     "face": "面部",

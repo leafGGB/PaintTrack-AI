@@ -33,7 +33,7 @@
     "motionOrEffect": "Describe the motion or effect",
     "motionOrEffectOptional": "Describe the motion or effect (optional)",
     "optionalContinueVideo": "Optional: describe how to continue the video...",
-    "describeVideo": "Describe the video you want to create"
+    "describeVideo": "Describe a shot, or upload a first frame…"
   },
   "dropdowns": {
     "model": "Model",
@@ -60,11 +60,20 @@
     "delete": "Delete",
     "confirmDelete": "Are you sure you want to delete this generated item?",
     "noPromptProvided": "No prompt provided",
-    "fallbackTitle": "Video Studio"
+    "fallbackTitle": "Video Studio",
+    "expiredResult": "This result has expired and can no longer be previewed or downloaded",
+    "resultUnavailable": "This result is currently unavailable. It may have expired."
   },
   "empty": {
     "heading": "START CREATING WITH",
-    "subtitle": "Animate images into stunning AI videos with motion effects"
+    "subtitle": "One line, one motion, one camera move is enough. You can also drop in a reference image and let the model turn it into moving footage.",
+    "kicker": "a blank canvas",
+    "title": "Describe a shot first.",
+    "starters": [
+      "Sunset over the sea, slow push-in, film grain",
+      "Neon street corner in the rain, handheld tracking, shallow depth of field",
+      "Misty mountains at dawn, aerial dive, natural light"
+    ]
   },
   "creativeAssets": {
     "asset1": "Creative asset 1",
@@ -87,6 +96,7 @@
     "enterPromptToGenerate": "Please enter a prompt to generate a video.",
     "noVideoUrlReturned": "No video URL returned by API",
     "videoGenerationFailed": "Video generation failed",
+    "taskNotDispatched": "The task stayed queued and no worker claimed it (the local worker may be stopped, busy, or the task does not match its route). Waiting has been stopped and no quota was used; retry once the worker logs phase:start.",
     "deleteItemFailed": "Failed to delete item",
     "noContinuationSource": "Choose a compatible {family} result to continue."
   },

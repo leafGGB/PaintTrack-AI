@@ -21,7 +21,126 @@ Run `npm run test:db` only after setting both test URLs. The integration test re
 
 报告保存在 `.workbuddy/database-acceptance-*.json`，只记录安全的检查名称、结果和资源名称，不打印或保存随机角色密码。成功创建的数据库、角色和本次验收任务均保留；不要复用上次报告的库（随机凭据未保存），也不要为重跑修改已有业务库。资源删除须另行明确审查；当前入口不清理数据库资源。只有包含真实 Worker 各项检查、管理员初始化检查且最终为 passed 的新报告才补齐本轮完整证据；旧版 passed 报告不包含阶段3.5检查。
 
+阶段 10 #86 的隔离浏览器测试站不运行整套 `npm run test:db:local`（该命令会启动 Worker 夹具）：它只在新建的本机隔离库应用现有迁移、准备普通合成账号，并启动既有 Next 生产构建。运行身份不持有工作流创建或任务写入权限；回环 HTTPS 不改变生产认证策略。本轮 HTTP 烟测不是完整 PostgreSQL 验收，不迁移或修改任何既有库。详见[总体计划 §10.4](../ImplementationPlan/PAINTTRACK_DEVELOPMENT_PROCESS.md#phase9-web-first)。
+
 当前后台只读专项见[总体计划 §10.4](../ImplementationPlan/PAINTTRACK_DEVELOPMENT_PROCESS.md#104-当前状态与下一步)。通用隔离报告只有实际包含本次 summary、users、users/:id 专项检查且结果通过时，才可用作这三个接口的验收证据。可选 `admin-mfa-postgres` 检查也不能单独覆盖这三个接口。浏览器结果另记。
+
+## 阶段 9：开发库实际迁移到 0046（2026-12-07，本文件最早的「开发库停在 0041」记录自此成为历史）
+
+固定开发库 `pt_local_auth_000000000000` 于 2026-12-07 完成迁移：`public.__drizzle_migrations` 由 **41 行 → 46 行**，`0042`–`0046` 五条全部 apply。
+
+- **前置备份：**`pg_dump -Fc` 输出到仓库外 `Hub\PaintTrack\db-backup\out\pt_local_auth_000000000000-20261207T013633.dump`，242 060 字节，sha256 `1f755a3d4e44476a6ae718173f1674451b3bfa1cacd0661850f6d38641c5996f`（同目录 `.sha256`）。密码只经 `PGPASSWORD` 传给 `pg_dump`，未进入命令行参数或日志。
+- **执行入口：**`node --env-file=<备份env文件> scripts/local-registration.js`，即本地启动器（等价 `npm run dev`，**未加 `--fresh`**，走复用库分支）。迁移在拉起 Next.js 之前完成，日志依次出现 `LOCAL_DATABASE_REUSED` → `Retained development database:` → 迁移 → Next 启动。
+- **为什么不用 `npm run db:migrate`：**开发库的迁移登录 `pt_local_migrate_000000000000` 密码由启动器每轮用 `randomBytes(32)` 现生成并 `ALTER ROLE` 重置，**不落盘**，外部进程拿不到 `MIGRATION_DATABASE_URL`。手写 SQL 虽然能过，但会让 Drizzle journal 漏记账，导致下次运行重复 apply，故不采用。
+- **迁移后实测：**`task_input_assets` 存在（`0043`）；`assets.expires_at` 列存在、`expire_ready_assets(integer)` 存在（`0045`）；`auth_rate_limits_bucket_check` 含 `asset-upload:<uuid>` 分支（`0046`）。
+- **权限核对：**按 `lib/server/db/runtimePermissions.js` 声明做 13 项**列级**比对全部通过——runtime 对 `assets`/`generation_tasks` 表级 SELECT、对 `task_input_assets` 列级 INSERT（无 SELECT，符合设计）；worker 可写 `generation_tasks.status`、`assets.expires_at`、`task_input_assets.released_at`；cleanup 可读 `assets.expires_at`、可写 `purged_at`、**不可** `UPDATE(assets.status)`（软删只能走 `expire_ready_assets()`）、可 EXECUTE 该函数。
+- **范围说明：**用户原授权为 `0042`–`0045`，本次多 apply 了 `0046`（仅放宽 `auth_rate_limits.bucket` 的 CHECK），开工前已明确告知并获同意。
+- **仍未验证：**cleanup CLI 从未在开发库运行（cleanup 角色密码同样由启动器现生成，外部拿不到；需以 `PAINTTRACK_LOCAL_ASSET_CLEANUP=1` 让启动器下发）；无浏览器目击；未触及任何生产库；本机仍留有大量历史 `pt_local_*_ci_*` 角色未清理。
+- **运维脚本（仓库外 `Hub\PaintTrack\db-backup\`）：**`backup-dev-db.js`（备份 + 迁移前快照）、`verify-dev-db.js`（journal 与关键对象探针）、`check-grants.js`（列级权限比对）、`probe-dev-db.js`（schema/表/角色盘点）。
+
+## 阶段 9：图片按张计价 0044 与资产到期保留 0045（2026-12-04）
+
+两条迁移**都只在真实库事务内执行后 `ROLLBACK` 验证过**，`__drizzle_migrations` 里没有它们；开发库/生产库均未 apply。**开发库实际停在 `0041`**：2026-12-04 16:20 只读核对 `public.__drizzle_migrations` 为 41 行、按文件哈希比对未应用的是 `0042`/`0043`/`0044`/`0045` 四条（此前多处文档写「三条」漏了 `0042`）。
+
+### `0044_image_unit_pricing_wiring.sql`
+
+- 目的：#98 把计价模板从 `image_quality_quantity` 换成 `image_unit_quantity` 后，同一份「模板 → 媒体类型」枚举仍抄在发布、数据库复算、后台投影三处；0044 只 `CREATE OR REPLACE` 两个既有 owner 函数，**不改属主、不改 ACL、不 `DROP`**。
+- 两个函数：`credit_expected_task_price(...)`（数据库独立复算，任务类型判定扩到 `IN ('image.generate','image.edit')`）与 `admin_pricing_tier_summary(...)`（后台价格版本投影，认 `{maxOutputCount, unitPriceTenths}`）。
+- 落地坑：`CREATE OR REPLACE FUNCTION` 要求执行身份为函数属主且对 `public` 有 `CREATE`。**2026-12-09 对照 0044 源码纠正旧顺序记载：**实际为临时 `GRANT USAGE, CREATE ON SCHEMA public` → `SET ROLE` → 替换 → 以 owner 身份撤销函数 `PUBLIC` 权限 → `RESET ROLE` → 核验函数属主 → 由 migration 撤回 schema `CREATE` 并核验。旧记载把函数 ACL 撤权与 schema CREATE 撤权的执行身份混在一起；函数 ACL 撤权必须在 RESET 前，schema CREATE 撤权与既有源码一致由 migration 在 RESET 后执行。
+- 单价校验与 JS 同口径：`^(0|[1-9][0-9]*)$`、≤18 位。用 `::numeric` 直转会接受 `'1.5'` / `'-1'` / `'01'`，形成「JS 拒、DB 收」的漂移；实测 `unitPriceTenths:"1.5"` 被拒 **22000**。
+
+### `0045_asset_expiry_retention.sql`
+
+- 目的：给资产一个到期时间，让「出图 7 天保留」与「参考图用后即删」有可执行载体（**#101**）。
+- 内容：`assets.expires_at timestamptz`；部分索引 `assets_expiry_pending_idx (expires_at) WHERE status='ready' AND expires_at IS NOT NULL`；`expire_ready_assets(integer)` 把「选到期行 + 软删」封成 `SECURITY DEFINER` 函数。
+- 为什么不给 cleanup 角色 `UPDATE(status)`：`grantCleanupRuntimePermissions` 刻意只授清理进度列，且 `tests/fixtures/asset-purge-postgres.cjs` 有真实负例（`UPDATE assets SET status='ready'` 必须 42501）。函数属主复用 `pt_admin_models_owner_*`，`REVOKE ALL FROM PUBLIC`，固定 `search_path`；cleanup 只拿 `EXECUTE`，且由准备脚本按 `to_regprocedure` 存在性授予——迁移没跑时不给，避免打成 42883。**`assets` 仍无整行授权。**
+- 写入时机：出图结果归档时写 7 天（`taskExecutor` 的 `DEFAULT_ASSET_RETENTION_MS`）；任务终态释放参考图时写 1 小时，且**只在 `expires_at IS NULL` 时写**——出图结果已登记 7 天，不能因为又被当成参考图而在一次终态里被改短。
+- 函数内 `RAISE` 会中止整个事务，`p_limit=0` 的负例必须包 `SAVEPOINT` 才测得到 **22023**。
+- 事务内行为验证：过期行被软删（`status='deleted'`、`deleted_at` 非空），未到期行保持 `ready`；`prosecdef=true`；`has_function_privilege('public', …, 'EXECUTE')=false`；属主 `has_schema_privilege('public','CREATE')=false`。
+- **未验证**：两段清理（到期软删 → `expiredOnly` 立即回收）从未在真实库跑过完整一轮，也没有「出图 7 天后被清掉」的端到端证据。
+
+### `0048_model_toggle_preserves_route_version.sql`
+
+- 启停 CAS 使用独立 `availability_version`，保留 `catalog_version` 作为路由/价格快照版本，避免启停使既有快照失效，同时以独立版本阻止停用再启用后的 ABA。
+- 替换既有 `admin_model_toggle` 与 `admin_model_toggle_preview` 必须由函数 owner 执行，并且执行身份对 `public` 具有 `CREATE`。0048 的 owner 替换块按序校验 migration 可 `SET ROLE`、临时授予 owner `USAGE, CREATE`、切换 owner、`CREATE OR REPLACE`、撤销函数 `PUBLIC` 权限、`RESET ROLE`、核验两个函数 owner、撤回 schema `CREATE` 并验证已撤销；不 `DROP FUNCTION`。
+- **真实隔离 PG 验收通过（2026-12-09）：**第三次报告 `.workbuddy/database-acceptance-mxfk2489_33370d.json` 顶层 `status=passed`，全量迁移、最新 snapshot、权限清单及 `admin-model-toggle-postgres` fixture 均通过。fixture 覆盖 owner membership 授权回收、Web 直写拒绝、成功/幂等重放/冲突、并发 CAS 与配置版本保持、事务回滚/连接恢复，以及启停与收费提交共享模型锁的串行化。36 个非目标 fixture 因筛选跳过，MFA fixture 未启用。前两次隔离库与角色仍保留；证据不覆盖收费任务、Provider 或生产库。
+
+### `0050_image_price_head_read.sql`
+
+新增内部 `image_price_head_read(uuid,text,integer,text)`，无表结构变化。由既有定价投影 NOLOGIN 属主运行，补属主必要列级读权，撤销 `PUBLIC EXECUTE`；安装不默认授权 Web。独立具名授权入口未接启动器。#195 离线 162/162。#197 在新的隔离库安装并验证成功，报告 `.workbuddy/database-acceptance-mxhdh8h9_937735.json`，具名授权在夹具结束时撤回。S3 与开发库未应用。
+
+### `0049_pricing_immediate_publication.sql`
+
+- 为 `pricing_versions` 加入发布模式、持久发布意图和审计；历史预约行由默认 `scheduled` 兼容。立即模式由数据库在模型锁内取时，并将预约取消、新价和审计放进同一事务。
+- 替换收费时间轴投影以增加 `publication_mode`；显式复制旧函数的具名 EXECUTE ACL，不返回审计或意图。发布函数撤销 `PUBLIC` EXECUTE，不给应用运行时新增写权。
+- **隔离 PostgreSQL 专项通过（2026-12-10）：**报告 `PaintTrack/.workbuddy/database-acceptance-mxgxmbwv_4b1492.json`。验证非空 0048→0049 旧预约兼容、ACL 与 grant option、并发切价和插入失败回滚预约取消；不等于验证了已提交迁移的恢复。S3 专用库和其他业务库未应用 0049。恢复方案与备份须在任何业务库应用前确定，不能直接删列回退已发布的价格事实。
+
+**S3 专用库升级（#168，2026-12-10）：**先以 `pg_dump -Fc` 备份至仓库外 `db-backup/out/pt_local_auth_charged_accept01-20261210T024217.dump`，校验目录和 SHA-256，未实地恢复。经原启动器补迁移，49 条记录及 0049 哈希匹配；原预约价格和额度不变，未提交收费任务。上文隔离验收时“专用库未应用”为历史状态；不证明其他业务库或生产升级。
+
+**受控 CLI（#166）用法：**在指定 `--config` 的基础上，预约发布继续要求 `--effective-from`；立即发布改用 `--immediate --reason`，两个模式不混用。如返回 `SCHEDULE_CONFLICT`，先用 `npm run pricing:publish -- timeline --model-id <模型标识>` 核对时间轴，再按已确认的准确版本名填 `--cancel-scheduled-versions`（逗号分隔）；不自动取消、不退回预约。`--dry-run` 不连库，只校验配置和参数，`effectiveFromUs` 为空。真实立即写入依赖 0049 和既有账务运维角色；隔离证据见 `PaintTrack/.workbuddy/database-acceptance-mxgxx7az_ba33bf.json`，不授权业务库发布。
+
+## 阶段 9：任务输入素材引用 0043（2026-12-04）
+
+`0043_task_input_assets.sql` 为 I2V/V2V 输入任务建立「任务 → 素材」引用事实表。**迁移已在一次性隔离库真实执行并通过并发验收（2026-12-04），运行时代码与三组列级授权均已验证；但开发库/生产库仍未执行该迁移、既有角色也未获授权**。I2V/V2V 任务类型仍关闭，所以对真实用户仍是「不可用」状态。
+
+设计取舍是引用行而不是 `assets.pin` / `ref_count`：计数器必须在创建、退避重试、租约恢复、取消、终态等每个分支恰好增减一次，漏减会永久占用对象，重复减会在 Worker 仍需要时释放对象；引用行可重算，且能用 `EXISTS` 直接回答「还有没有活跃引用」。
+
+- 主键 `(task_id, input_role)`：一个任务的一个输入角色只能有一份素材；首版角色为 `source_image` / `source_video`。
+- `owner_id` 同时参与两个复合外键：`(task_id, owner_id) → generation_tasks(id, owner_id)`、`(asset_id, owner_id) → assets(id, owner_id)`，把「任务与素材同属一个账号」变成数据库不变量。为此 `assets` 与 `generation_tasks` 各新增 `(id, owner_id)` 唯一索引；**迁移里这两条唯一索引必须排在外键之前**，否则真实执行会因父表缺少匹配唯一约束报 `42830`。
+- `task_input_assets_active_asset_idx` 是 `WHERE released_at IS NULL` 的部分索引，只服务于「这份素材还有没有活跃引用」。
+- `released_at` 与 `release_reason` 必须同时存在或同时为空；原因仅允许 `succeeded` / `failed` / `cancelled`。引用行不删除，保留为审计与恢复依据。
+- 触发器 `assets_reject_active_task_input_delete` 在 `assets.status → deleted` 时拒绝仍有活跃引用的软删除，抛 SQLSTATE `P0001` + `ASSET_HAS_ACTIVE_TASK_REFERENCE`。它只兜住「用户软删除」这一条用户可达路径；**对象存储的物理删除仍必须在清理器认领查询里排除活跃引用**，触发器拦不住 `deleteObject`。
+- 函数为 `SECURITY DEFINER` + 固定 `search_path` + `REVOKE ALL FROM PUBLIC`，属主是迁移角色（它拥有该表），不新造 owner 角色族。
+
+权限边界：**迁移文件本身不给任何角色授权**，全部授权写在 `lib/server/db/runtimePermissions.js`，并且只给列级最小集合——runtime 仅 `INSERT(task_id,owner_id,asset_id,input_role,contract_version)`；worker 仅读 `(task_id,owner_id,asset_id,input_role,contract_version,released_at)`、写 `(released_at,release_reason)`，另补 `assets(media_type,mime_type,size_bytes,storage_key,deleted_at)` 的读（不授 `metadata`/`checksum_sha256`）；cleanup 仅读 `task_input_assets(asset_id,released_at)`，供清理认领查询的 `NOT EXISTS` 使用。**`contract_version` 是 2026-12-04 隔离库验收抓出的缺列**：`loadTaskInputAsset` 会读它，少了这一列 Worker 首次读取输入素材就 `42501`；替身测试发现不了列级授权缺口。三组权限只在**新建/重新准备**角色时生效，尚未应用到开发库或生产库的既有角色。
+
+运行时代码接线状态（2026-12-04）：`lib/server/tasks/taskInputAssets.js` 负责排序加锁、写引用、释放与 Worker 读取；`createTask` 只在新建任务时建引用；`softDeleteOwnedAsset` 把 `P0001 + ASSET_HAS_ACTIVE_TASK_REFERENCE` 映射为 `ASSET_IN_USE`(409)；`assetPurge` 的认领与积压统计都排除活跃引用。**I2V/V2V 任务类型仍关闭；`TASK_TYPE_INPUT_ROLES` 目前只声明了 `image.edit → source_image`，而 `image.edit` 本身也不在提交白名单**，因此这些路径在生产不可达；开放任务类型需另立卡并同时补参数校验、计价与 Provider 映射。
+
+隔离库验收（2026-12-04）：`node scripts/accept-database-local.js` 在新建的一次性库里执行全部迁移并跑完整套。**264 项检查：259 passed / 0 failed / 1 skipped**（`admin-mfa-postgres` 需显式 `RUN_ADMIN_MFA_PG_ACCEPTANCE=1`）。其中 `tests/fixtures/task-input-assets-postgres.cjs` 的 8 条断言给出真实行为证据：写入事务持 `FOR SHARE` 时软删除阻塞、提交后被触发器以 `P0001` 拒绝（说明 `SECURITY DEFINER` 在运行角色下有效）；幂等重放不重复建引用，且素材已删除仍返回原任务；释放后软删除恢复可用、重复释放幂等；Worker 能读到 `contract_version` 与 `storage_key` 而跨账号返回 `null`；cleanup 的活跃引用子查询在列级授权下可执行，被引用对象不被物理删除；跨账号引用被复合外键 `23503` 拒绝。可用 `ACCEPT_FIXTURES=a,b` 只跑指定子项（跳过的记 `skipped`，不算通过）。
+
+离线门禁：`node --test tests/databaseLifecycle.test.js` 校验 0043 与 drizzle 快照/两份 schema 完全一致，并断言唯一索引先于外键、无 `pin`/`ref_count` 列、触发器与 `REVOKE` 存在、迁移内没有对该表的运行角色 `GRANT`；`tests/taskInputAssets.test.js` 钉死锁顺序、错误折叠、幂等重放不校验与引用写入形状。离线证据仍不能替代真实 PG，本次两者都已具备。
+
+## 阶段 9：参考图上传入口与受控图生图验收（2026-12-04）
+
+参考图上传实现为 `POST /api/assets`，复用 `assetArchive` 的事务外对象写入与 pending → ready 状态转换。上传 owner 从会话取得，支持 PNG/JPEG/WebP 魔数，单文件上限 1.4 MB。上传行初始 `expires_at=NULL`；成功任务终态释放输入引用时写约 1 小时到期；生成结果归档时写约 7 天到期。Studio 上传/移除/预览及 `createImageTask(imageAssetId)` 已接线。
+
+Web runtime 对 `assets` 的权限为列级：`INSERT(owner_id,media_type,mime_type,size_bytes,metadata,status,expires_at)` 与 `UPDATE(status,storage_key,checksum_sha256,updated_at)`。`expires_at` 必须在 INSERT 列表中，即便上传初值为 NULL；不授 Web `DELETE`、`owner_id` UPDATE 或 `storage_key` INSERT。真实隔离 PostgreSQL 已验证上传归档正例及越权权限负例。
+
+`0046_asset_upload_rate_limit_bucket.sql` 只扩展 `auth_rate_limits_bucket_check`，允许 `asset-upload:<user UUID>` bucket；不新增表或资产列。上传限流通过共享认证限流表实施。迁移在本轮新建的一次性隔离库完整验收，未应用到开发库或生产库。
+
+最终端到端隔离报告 `.workbuddy/database-acceptance-mx8tjy0j_48d5d0.json`：顶层 `passed`，268 checks / 263 passed / 0 failed / 1 skipped；另有 4 条 Worker 阶段 `running` 开始记录。图生图合成 HTTP 专项覆盖匿名 401、其他账号 403、本人创建与重放、Worker 读取上传原始字节、引用释放、结果归档和资产归属读取。生命周期专项检查了上传 NULL、参考图 +1 小时、结果 +7 天的写入时间。全量离线 `npm test` 为 1531 项 / 1529 passed / 0 failed / 2 skipped。
+
+边界：既有开发库 `pt_local_auth_000000000000` 仍停在 `0041`；`0042`–`0046` 未应用，既有 runtime 角色也未重新准备。正式 Next.js/浏览器、真实 Provider、生产对象存储、正式模型目录与价格版本均未在本轮验证或开放。ESLint 因 `eslint-config-next` parser 无法加载 `next/babel` 未能通过；不能将其记为 lint 通过。
+
+## 阶段 8：后台只读投影迁移 0039–0041 与角色权限矩阵（2026-12-01）
+
+后台十模块里只有三处需要新迁移，其余只读页直接吃运行身份已有的表级/列级 SELECT。三处的共同形态是「运行身份不该拿表权限，但页面需要读」：
+
+| 迁移 | 函数 | 读什么 | 为什么不能直查 |
+|---|---|---|---|
+| `0039_admin_model_toggle_preview.sql` | 模型启停预览投影 | 逻辑模型与绑定 | 运行身份对绑定表只有列级读，预览需要跨列一致性 |
+| `0040_admin_audit_projection.sql` | `admin_audit_events_read(text,text,text,timestamptz,uuid,integer)` | `provider_config_audit_events` | `grantWebRuntimePermissions` 从未给该表 SELECT；实测 SELECT/INSERT 均 false |
+| `0041_admin_provider_calls_projection.sql` | `admin_provider_calls_read(p_task_id uuid, p_limit int)` | `provider_calls` | 运行身份直查该表恒 42501 |
+
+三个函数一律 `SECURITY DEFINER` + `REVOKE ALL FROM PUBLIC` + 在 `$ownership$` 块内补列级 SELECT + `ALTER FUNCTION OWNER`，然后再由 `lib/server/db/runtimePermissions.js` 只给运行身份 `GRANT EXECUTE`。**属主角色复用现成的 `pt_admin_models_owner_*`，不新造角色族**——新造一族要连带改本地启动器、两个验收脚本和清理用的残留正则，收益为零、漏改面很大。**注意「表属主」与「函数属主」是两件事**：`provider_config_audit_events` 属主是迁移角色，而 `pt_admin_models_owner_*` 对该表只有 `INSERT(...)+SELECT(id)+REFERENCES(id)`，所以 0040 必须在函数体内补齐它自己要读的列，否则挂到 owner 名下照样 42501。
+
+`0041` 的三条硬约束：`p_task_id` **强制必填**（否则等于开放全站上游调用枚举）；不设游标而返回 `truncated`（多取一行判截断）；`attempt_no` 升序。列级 SELECT 白名单不含 `idempotency_key` / `lease_token` / `worker_id`。`provider_calls.status='unknown'` 是冻结态，消费方不得把它渲染成可重试的失败。
+
+可复现的核对方式（只读，不需要新授权）：
+
+```sql
+SELECT to_regprocedure('public.admin_provider_calls_read(uuid,integer)') IS NOT NULL,
+       has_function_privilege('pt_local_runtime_000000000000',
+           to_regprocedure('public.admin_provider_calls_read(uuid,integer)'), 'EXECUTE'),
+       has_table_privilege('pt_local_runtime_000000000000','public.provider_calls','SELECT');
+-- 期望：true / true / false（最后一项必须仍是 false，否则投影就成了摆设）
+```
+
+然后以运行身份调用函数（`begin read only; set local role …;` 后 `select * from public.admin_provider_calls_read('<taskId>'::uuid, 20)`）。**权限假设必须分事务**：`SET LOCAL ROLE` 之后一旦有语句 42501，整个事务被废止，后续语句全被忽略——在一个 `begin` 里既试直查又试函数，会得到「函数也失败」的假结论。
+
+`/admin/settings` 的「本库角色权限矩阵」不产生任何 ACL 变更：它读 `pg_class.relacl` / `pg_proc.proacl`，用 `aclexplode(coalesce(relacl, acldefault('r', relowner)))` 在 relacl 为 NULL 时按属主默认展开，再用 `pg_roles` 解析被授权角色名。**不要换用 `information_schema.role_table_grants`**：该视图只返回「当前用户是授权人或被授权人」的行，恰好把越权那一类的记录筛掉。
+
+开发库 `pt_local_auth_000000000000` 状态：`0039`/`0040`/`0041` 均已应用，两个投影函数 `prosecdef=true`、属主 `pt_admin_models_owner_76b516a2cfbd2013`；`provider_calls` 18 行**全部是 `mock-provider` 试跑数据**（`provider_job_id = mock_…`，适配器与上游模型字段为 null），真实上游调用明细尚未产生。
 
 ## 阶段 3.6：认证记录保留与清理
 
@@ -165,7 +284,9 @@ Bootstrap 凭据回收/轮换：最终管理员初始化验收报告只证明 bo
 
 **归档流程（`lib/server/assetArchive.js`）**：Worker 在自身结算事务内执行三段，顺序不可交换——①按最小列集 `INSERT INTO assets (owner_id, media_type, mime_type, size_bytes, metadata, status) VALUES (..., 'pending') RETURNING id`，UUID 走数据库默认；②把二进制写入私有对象存储；③`UPDATE assets SET status='ready', storage_key=$1, checksum_sha256=$2, updated_at=now() WHERE id=$3 AND owner_id=$4 AND status='pending'`。
 
-**权限（`lib/server/db/runtimePermissions.js`）**：Worker 只获得列级授权——`INSERT(owner_id, media_type, mime_type, size_bytes, metadata, status)`、`SELECT(id, owner_id, status)`、`UPDATE(status, storage_key, thumbnail_storage_key, checksum_sha256, updated_at, deleted_at)`；**没有 `assets` 的表级 `INSERT`/`SELECT`/`UPDATE`/`DELETE`**。Web 资产读仍只有表级 `SELECT`，无写入。此拆分是"Worker 能归档、Web 不能伪造资产"的数据库层保证，不是应用层约定。
+**权限（`lib/server/db/runtimePermissions.js`）**：Worker 只获得列级授权——`INSERT(owner_id, media_type, mime_type, size_bytes, metadata, status, expires_at)`、`SELECT(id, owner_id, status)`、`UPDATE(status, storage_key, thumbnail_storage_key, checksum_sha256, updated_at, deleted_at, expires_at)`；**没有 `assets` 的表级 `INSERT`/`SELECT`/`UPDATE`/`DELETE`**。`expires_at` 两处用途：#101 起归档时写保留期、任务终态释放参考图时改写成「用后即删」。
+
+**Web 侧（2026-12-04 起，#100）**：表级 `SELECT` + 两条列级写授权——`INSERT(owner_id,media_type,mime_type,size_bytes,metadata,status,expires_at)`（参考图上传复用 `assetArchive`）与 `UPDATE(status,storage_key,checksum_sha256,updated_at)`（归档收尾）、另加原有的 `UPDATE(status,updated_at,deleted_at)`（用户软删除）。**仍然没有 `DELETE`、没有 `UPDATE(owner_id)`、没有表级 `INSERT`/`UPDATE`**。`INSERT` 里那列 `expires_at` 是硬要求而非选择：`assetArchive` 的 INSERT 显式点名该列，PostgreSQL 按「语句里出现的列」判权限，值传 `NULL` 缺列也 42501。**「Worker 能归档、Web 不能伪造资产」的强保证因此降了一级**：数据库层只保证「Web 不能改归属、不能删、不能碰别的元数据」，无法验证「写的是自己的 owner」。约束靠单一上传入口（`POST /api/assets`）、审计事件 `asset.upload` 与负例测试；**若将来出现第二个写 assets 的入口，必须先加「键必须等于 `users/<owner>/assets/<id>`」的约束**，否则孤儿回收的推导前提会破。
 
 **对象存储（`lib/server/storage/fileObjectStore.js`）**：要求 `PAINTTRACK_ASSET_STORAGE_ROOT` 为绝对路径；对象键做路径穿越校验；先写临时文件再原子 rename；单对象有大小上限；只接受私有 ACL。另保留测试用 `MemoryObjectStore`。**Web 与 Worker 必须指向同一存储根**，否则归档成功但内容读取 404；本地启动器已默认准备 `.local-assets/` 并同时注入两侧。
 
@@ -177,7 +298,9 @@ Bootstrap 凭据回收/轮换：最终管理员初始化验收报告只证明 bo
 
 **验收**：真实隔离 PostgreSQL 报告 `.workbuddy/database-acceptance-mweebpub_346a46.json`（`passed`，113 条记录 108 passed / 1 skipped / 4 running 开始事件 / 0 failed），含两项本步骤新增检查——「Worker 列级授权归档二进制结果并提交任务可预览描述符」「真实 assets 本人 200 / 第二用户 404 / admin 跨用户 404 / 不存在 404 / 响应无存储键 metadata」。离线回归：`tests/assetArchive.test.js`、`tests/authorization.test.js`、`tests/taskExecutor.test.js`、`tests/studioTaskClient.test.js` 等定向 49/49；整仓 489 项 487 passed / 0 failed / 2 skipped。
 
-**边界**：本步骤只完成"归档 + 授权读取"；用户主动删除在阶段 5.6 才出现，且同样只做软删除。任务删除/失败/过期不触发任何清理，`.local-assets/` 在用户不主动删除时只增不减；未接入生产对象存储（S3/OSS 等）；缩略图列存在但未使用；上传通道未实现。阶段 7 整体仍为「部分完成」，不得据此宣告对象存储生产化或长期保存承诺。
+**边界**：本步骤只完成"归档 + 授权读取"；用户主动删除在阶段 5.6 才出现，且同样只做软删除。未接入生产对象存储（S3/OSS 等）；缩略图列存在但未使用；上传通道未实现。阶段 7 整体仍为「部分完成」，不得据此宣告对象存储生产化或长期保存承诺。
+
+**（2026-12-04 更新，#101）**"只增不减"这条已不再准确：`assets` 新增 `expires_at`，出图结果归档时写 7 天保留期，参考图在任务终态释放时写 1 小时「用后即删」；`scripts/asset-cleanup.js` 一轮四段会把到期行软删并回收对象。但**清理是外部 CLI，不是应用内定时器**——没有部署清理进程时，到期行只会停在 `ready`，磁盘仍会只增不减。另：`task.result.assetId` 指向的对象过期被删后，内容路由返回 404，UI 尚无「已过期」提示。
 
 ## 阶段 5.6：用户发起的资产软删除（2026-11-13）
 
@@ -264,6 +387,8 @@ RETURNING a.id, a.owner_id, a.storage_key, a.thumbnail_storage_key, a.purge_atte
 **入口**：
 
 - CLI：`scripts/asset-cleanup.js`，读 `PAINTTRACK_CLEANUP_DATABASE_URL` 与 `PAINTTRACK_ASSET_STORAGE_ROOT`；支持 `--dry-run`、`--retention-hours`、`--batch-size`、`--max-attempts`、`--interval`。退出码 `0` 无失败 / `1` 有失败条目 / `2` 配置错误；输出 JSON 事件，不含连接串与存储键。
+- **一轮分四段（2026-12-04 起，#101）**：①到期软删（`expire_ready_assets()`，`ready` 且 `expires_at <= now()` 且无活跃引用）；②过期回收（`expiredOnly: true` + `retentionMs: 0`，让 7 天保留期不被 24 小时宽限拖成 8 天）；③用户主动软删的宽限段（`--retention-hours`，默认 24）；④孤儿回收（`--orphan-hours`，默认 6）。事件名分别是 `asset_expiry` / `asset_cleanup_expired` / `asset_cleanup` / `asset_orphan_reclaim`。
+- **到期软删不给 cleanup 写状态的权限**：只在 `assets` 上补 `SELECT(expires_at)` 与 `expire_ready_assets(integer)` 的 `EXECUTE`。函数是 `SECURITY DEFINER`，属主 `pt_admin_models_owner_*`，内部自带「未到期不选、有活跃引用不选」；`grantCleanupRuntimePermissions` 按 `to_regprocedure` 存在性授予，迁移未跑时不会去授一条不存在的函数。`UPDATE assets SET status=…` 仍是 `42501`（负例见 `tests/fixtures/asset-purge-postgres.cjs`）。
 - 本地常驻：`PAINTTRACK_LOCAL_ASSET_CLEANUP=1 node scripts/local-registration.js` 会以 cleanup 角色拉起子进程（默认保留期 0 小时、间隔 60 秒），日志出现 `LOCAL_ASSET_CLEANUP_ENABLED`。默认关闭，避免在用户没预期时删掉本地对象。
 
 **缩略图的键布局约束**：文件存储适配器无法把对象嵌在另一个对象键之下（主对象本身是文件，`mkdir` 会 `EEXIST`）。缩略图必须与主对象**同级并列**，例如 `users/<owner>/thumbnails/<assetId>`，不能写成 `users/<owner>/assets/<assetId>/thumb`。`assetPurge` 的键族白名单已按此设计。
@@ -568,3 +693,45 @@ node scripts/local-registration.js --prune --yes    # 真正删除
 - 迁移与入口：`drizzle/0005_sessions.sql`、`drizzle/meta/0005_snapshot.json`、`drizzle/meta/_journal.json`、`scripts/local-registration.js`、`scripts/accept-database-local.js`；测试：`tests/session.test.js`、`tests/fixtures/session-postgres.cjs`、`tests/fixtures/session-ui-http.cjs` 以及适配现有 registration/databaseLifecycle 测试；配置说明只更新既有 `.env.example` / 本文件，无依赖变更。
 - 未执行本步生产 build、真实浏览器点击/截图或生产 HTTPS 网络部署；Secure 证据来自 production 配置的真实 handler+PG，不等于 TLS/代理链验收。未接真实邮件、无记住我/密码重置/全部设备登出/过期会话自动清理；过期或撤销 hash 记录目前保留。
 - 全局额度可被攻击占满，尚无入口慢请求/分来源限流、可信生产代理设计、跨进程 KDF 总资源限额或生产容量压测；开发服务器不应外网暴露。本步不证明本机 trust 的密码安全、生产认证加固、真实邮件原子投递或现有业务 API 安全。未提交、清理、回滚、修改依赖或迁移旧库；完成后暂停，等待验收，不进入 3.3。
+
+## 阶段 10：`0052_workflow_functions` 隔离迁移与验收记录（2026-12-22，#50）
+
+- `workflow_run_attach_output(uuid,uuid,uuid)` 参数依次是 owner、task、asset；授权探测、授予和复核使用该精确签名。Worker 单一 EXECUTE，不增加表读写；`workflow_owner` 仅额外列级读取 `assets.metadata` 以检查归档归属，无父表写权限。运行宿主在新归档资产的同一事务内调用，普通成功路径不接收 workflow task。
+- `drizzle/meta/_journal.json` 追加 `idx=51`，`0052_snapshot.json` 的 `prevId` 指向 `0051_snapshot.json`。`npm run db:migrate:check` 和十二组定向离线检查 **324/324** 通过；这是 #65 离线证据，没有执行数据库迁移。V1 seed 只写动态目录规则，创建/发布时间使用同一次时钟采样。
+- `workflow-persistence-postgres` 是默认验收项。#66 的 `.workbuddy/database-acceptance-mxyah2yf_5479b1.json` 记录了新隔离库首轮 `failed`：末段迁移 SQLSTATE `42601`，未执行工作流夹具，不能宣称 `0052` 已成功应用。失败库与角色保留、不复用。#67 对 `workflow_run_create` 的 `CASE … END` 整体加括号，不改权限、表结构或历史；`npm run db:migrate:check` 与十二组离线 325/325 通过，未重新执行迁移。后续仍只通过 `npm run test:db:local` 创建新随机回环验收库；验收报告顶层和必需明细均须通过，不能用 skipped 冒充通过。不要为提前应用 `0052` 重启既有开发库启动器，也不得手动迁移开发库或生产库。
+- 第二轮报告 `database-acceptance-mxycb3bb_52d15b.json`：52 条迁移 journal/hash 核对通过；独立属主转移后 migration 身份用 `information_schema.columns` 看不到工作流表列。验收器改查 `pg_catalog`，保留原结构断言，未给 migration 或运行角色附加表权限。无环境变量直接运行曾产生 `database-acceptance-mxycj66l_293adc.json`（`blocked`、`created=[]`），不是实库复验。
+- 第三轮报告 `database-acceptance-mxycjwd2_32468b.json`：30 张表结构、工作流实际 owner/ACL、模板投影与生命周期通过；工作流历史价格播种 `23514`，后续用例未跑，另有三个默认 fixture 失败，顶层仍 `failed`。失败库与角色保留不复用。
+- 后续源码核对确认 `23514` 来自 `0049` 的 `pricing_versions_guard`，不是表 CHECK。工作流夹具现先按数据库时钟合法预约旧价，再等生效；未修改数据库迁移、触发器或权限。定向离线 93/93。
+- 第四轮报告 `database-acceptance-mxye6nmq_b9b203.json`：新随机库默认验收 290 项通过，工作流明细 8/8；顶层仍因资产集合、后台模型启停 HTTP、本地 Mock 路由三个必需夹具失败而为 `failed`。未使用筛选，工作流专项通过不等于 #50 关闭。保留新库、角色与报告，接续看总体计划 §10.4。
+- 启停 HTTP 夹具专项报告 `database-acceptance-mxyevtbu_6a0da0.json`：全新随机库 `pt_acceptance_mxyevtbu_6a0da0` 顶层 `passed`，HTTP 启停 8/8 明细通过；本轮按 `ACCEPT_FIXTURES` 只执行该夹具，46 个其他 fixture 与可选 MFA 未执行，不能替代默认全量。夹具只修正 `catalog_version` 与 `availability_version` 的正式语义：停用保留目录版本 1、启停版本递增到 2；未改产品、迁移、权限或审计规则。当时的接续项为处理本地 Mock 路由 `23505`，已由下列记录取代。
+- `database-acceptance-mxyg3bga_012a48.json`：价格头与 Mock 使用不同的合成模型标识，收费夹具只撤销各自新增的授权；四夹具同库复验 `passed`，Mock 10/10，未改变运行角色的权限。2026-12-23 首次默认复验 `database-acceptance-mxzju3wz_ba8d50.json` 停在 `running`，无结束时间，不能用作验收通过证据。
+- **2026-12-23 #50 隔离验收通过。** `npm run db:migrate:check` 通过。用默认 `scripts/accept-database-local.js` 在全新回环库 `pt_acceptance_mxznodv9_59ccc9` 执行，`.workbuddy/database-acceptance-mxznodv9_59ccc9.json` 顶层 `passed`，313 条通过、无失败或阻断。重复迁移、journal/hash、30 表快照、工作流 8/8 及收尾连接/事务检查通过。仅可选 MFA 与 8 个 opt-in 专项未运行，无必需项跳过。现有开发库和生产库未迁移；保留各轮数据库、角色和报告，不自动清理。
+
+## 阶段 10：`0053_workflow_worker_readiness` 迁移、离线契约与隔离专项（2026-12-25，#104/#107/#103）
+
+- `drizzle/0053_workflow_worker_readiness.sql` 已在工作树落盘，包含 `workflow_worker_readiness` 表、四个显式命名外键、四个索引，以及专属 owner-install 块和十个固定签名函数；撤销 `PUBLIC` 权限，只为 readiness owner 配置读取 `generation_tasks` 七列。`lib/server/db/schema.js`、`lib/server/db/migrate.js`、`drizzle/meta/_journal.json` 与 `drizzle/meta/0053_snapshot.json` 已配套，journal 追加 idx 52，snapshot 的 prevId 指向 0052。
+- 离线证据（2026-12-25）：`tests/workflowWorkerReadiness.test.js` **5/5**、`tests/databaseLifecycle.test.js` **15/15**、`tests/creditFoundation.test.js` **47/47**；本轮新增 `tests/fixtures/workflow-readiness-postgres.cjs`，`node --check`、runner 接线和目标文件 `git diff --check` 通过。
+- #103 真实隔离报告 `.workbuddy/database-acceptance-my2qwyix_f4938c.json` 顶层 `passed`。脚本新建随机 loopback PostgreSQL 数据库和角色，迁移/journal/hash、表结构、owner/ACL 通过；readiness 专项通过：`register → starting → ready → heartbeat → draining → stopped`、同 `worker_id` 双活拒绝、`admit` 拒绝路由版本、Provider 配置版本、凭据引用版本、绑定版本、adapter 版本或能力不符；`claim_gate` 拒绝错误 hash 或额外 payload 键。另验证 revoke、人工设置过期后的拒绝与过期清理、显式 `failed` 终态不可复活。此处未逐项穷举两个门禁的全部不匹配组合。数据库、随机角色和报告按验收策略保留；未迁移开发库、业务库或生产库。
+- 本轮显式跳过了验收脚本固定的 PostgreSQL Worker 子进程（报告记录为 `skipped`），未启动产品 Worker、未接 `runtimePermissions.js`、`chargedSubmission.js`、`taskQueue.js` 或 `trustedWorkflowWorker.js`。因此提交事务零副作用、两个 Worker 并发领取、新 Worker 恢复、幂等重放和 unknown Provider 仍没有证据；#102 运行时接线及完整 §8.2 矩阵不能由本报告替代。此前 #50 的 0052 结论保持原范围，真实 Provider、收费和部署仍未开启。
+
+### 2026-12-26 补记：#102 最小授权（仅离线）
+
+- 新增 `lib/server/db/runtimePermissions.js` 的 `grantWorkflowReadinessPermissions`，仅供使用独占管理连接的显式准备步骤调用；未接任何默认启动器。Web 只得 `admit`，Worker 只得七个常规生命周期/领取函数，可选 cleanup 只得 `expire_stale`；`revoke` 不授运行角色。迁移身份不保留任何 readiness 执行权，所有这些角色都没有直表授权。
+- 授权在迁移同一 advisory lock 下探测十个固定签名，全缺返回 `false`，部分缺失或安装属性不一致拒绝；在单事务内临时赋予迁移身份 owner 的 `SET` 能力，核验并撤回临时关系后，复核有效 EXECUTE、禁止转授权及直表权限，再提交。异常回滚。回归为纯离线，未实际连接、迁移或授权任何数据库；旧 #103 报告不证明此入口已实际通过 PostgreSQL。
+
+### 2026-12-26 补记：#102 提交/领取事务门禁（仅离线）
+
+- 新接线消费 `0053` 现有签名：Web 首次提交在模型锁内执行 `admit`；Worker 同事务锁定候选后、写租约前执行八参 `claim_gate`。没有新迁移、运行角色权限变更或默认启动器授权。
+- 旧 `workflow-persistence-postgres` fixture 的数据库 Mock 目录不享受本地合成豁免。其代码改为使用验收库内临时函数级授权，按目录精确路由注册并标记 readiness，显式传 ID/hash 领取，最后停止 readiness 并只撤回本次新增授权。该旧 fixture 尚未运行；历史 `0053` SQL 专项报告不覆盖新事务接线或管理员授权入口。
+
+### 2026-12-26：#103 实际最小授权与事务专项
+
+- 新独立 fixture `workflow-readiness-transactions-postgres` 必须单独选择，并显式设置 `ACCEPT_SKIP_POSTGRES_WORKERS=1`。仍只允许本机 `loopback:5433` 的 `postgres` 管理库连接来创建随机验收库；不会使用既有开发、业务或生产库。管理员连接用受控环境注入，不打印或保存连接串。
+- 报告 `.workbuddy/database-acceptance-my3zraz0_6e2677.json` 顶层及八项专项 `passed`，新库 `pt_acceptance_my3zraz0_6e2677`（16.15）。调用 `grantWorkflowReadinessPermissions` 后复查有效权限：Web 仅 `admit`、Worker 仅七项生命周期/领取、cleanup 仅 `expire_stale`、迁移身份无 readiness 函数权，无运行角色直表权或 `revoke` 权，owner 无残留成员。没有用夹具手写 readiness 授权代替实际入口。
+- 实际提交服务与队列验证首次拒绝零写入、获准原子写入、停止后重放零增量、并发单租约、提交前故障回滚与门禁拒绝回滚过期任务租约回收。报告确认隔离库无遗留连接/事务，按验收策略保留资源。没有运行旧持久化夹具或 Worker 子进程；未测试自然 TTL、进程接管、真实对象存储、Provider 或真实收费。未改迁移、默认启动器及产品代码。
+
+### 2026-12-26：#18 显式父启动器授权接线（仅离线）
+
+- 默认路径不新增 readiness 授权。显式模式的准备切片仅接受全新随机 `--fresh` 本地库，拒绝既有库配置及库/登录角色碰撞；现有回环管理员连接约束不变。同一目标库迁移和基础授权完成后，父进程调用 `grantWorkflowReadinessPermissions`，传入 Web、Worker、readiness owner 和 migration 角色，不传 cleanup。无迁移、schema 或实际 ACL 变更。
+- 返回值不是严格 `true`、授权抛错或管理连接关闭失败均阻断。即使通过，父启动器仍明确停在 `LOCAL_WORKFLOW_WORKER_CHILD_NOT_WIRED`；此条不是实库执行说明。五组串行离线 103/103，未连库；#103 两份报告只覆盖其各自隔离测试，不证明该父启动器或目标 Worker ACL 已实测。
+- 独立配置入口另经六组串行离线 81/81：仅接收数值回环 `:5433`、非默认的普通随机隔离库及同后缀 Worker 角色，其他数据库身份不进入子环境。只校验连接目标的格式，不验证实际连接、资源是否本轮新建或 ACL；配置入口未挂父启动器，也不会创建目录池。随后部署文件内容十组离线 121/121，仅合成临时文件的单模型、绑定及预期路由校验；没有建立 PostgreSQL 连接、核对目标目录快照或实测目标 ACL。

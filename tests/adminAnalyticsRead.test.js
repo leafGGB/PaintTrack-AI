@@ -375,6 +375,17 @@ test('所有计数/消费BigInt与numeric转精确字符串，总额可超过big
     assert.equal(summed.result.totals.settledTenths, huge);
 });
 
+test('结算 numeric 的全零小数位精确去除，计数仍要求整数串', async () => {
+    const result = await service(databaseStub([userRow({ settled_tenths: '14.00' }),
+        totalRow({ settled_tenths: '18446744073709551628.000' })])).read(params());
+    assert.equal(result.users[0].settledTenths, '14');
+    assert.equal(result.totals.settledTenths, '18446744073709551628');
+    for (const text of ['1.01', '-0.00', '1e2', 'NaN']) {
+        await assert.rejects(service(databaseStub([totalRow({ settled_tenths: text })])).read(params()), /ADMIN_ANALYTICS_DATA_INVALID/);
+    }
+    await assert.rejects(service(databaseStub([totalRow({ task_count: '1.00' })])).read(params()), /ADMIN_ANALYTICS_DATA_INVALID/);
+});
+
 test('不可信聚合值、缺总计或未知结果区段报错，不降级空榜或错误零', async () => {
     const invalid = [[], [totalRow({ task_count: 9007199254740992 })], [totalRow({ settled_tenths: '1.5' })],
         [totalRow({ settled_tenths: '-1' })], [totalRow({ succeeded_task_count: '1' })],

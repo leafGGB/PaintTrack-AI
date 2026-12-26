@@ -33,7 +33,7 @@
     "motionOrEffect": "描述运动或特效",
     "motionOrEffectOptional": "描述运动或特效（可选）",
     "optionalContinueVideo": "可选：描述如何继续此视频...",
-    "describeVideo": "描述你想要创建的视频"
+    "describeVideo": "描述一个镜头，或上传首帧…"
   },
   "dropdowns": {
     "model": "模型",
@@ -60,11 +60,20 @@
     "delete": "删除",
     "confirmDelete": "确定要删除此生成项吗？",
     "noPromptProvided": "未提供提示词",
-    "fallbackTitle": "视频工作室"
+    "fallbackTitle": "视频工作室",
+    "expiredResult": "结果已过期，无法预览或下载",
+    "resultUnavailable": "结果当前无法访问，可能已过期。"
   },
   "empty": {
     "heading": "开始使用",
-    "subtitle": "通过动态效果将图片转化为精美的 AI 视频"
+    "subtitle": "一句话、一个动作、一种运镜就够了。也可以先放入一张参考图，让模型把它变成动态影像。",
+    "kicker": "a blank canvas",
+    "title": "先描述一个镜头。",
+    "starters": [
+      "海面日落，镜头缓慢推近，胶片颗粒",
+      "雨夜霓虹街角，手持跟拍，浅景深",
+      "清晨薄雾中的山峦，航拍俯冲，自然光"
+    ]
   },
   "creativeAssets": {
     "asset1": "创意素材 1",
@@ -87,6 +96,7 @@
     "enterPromptToGenerate": "请输入提示词以生成视频。",
     "noVideoUrlReturned": "API 未返回视频链接",
     "videoGenerationFailed": "视频生成失败",
+    "taskNotDispatched": "任务一直排在队列里，没有被 Worker 领取（本机 Worker 可能没启动、正忙，或任务不满足它的路由条件）。已停止等待，未消耗生成额度；请确认终端里出现 phase:start 后再试。",
     "deleteItemFailed": "删除项目失败",
     "noContinuationSource": "请选择兼容的 {family} 结果继续生成。"
   },

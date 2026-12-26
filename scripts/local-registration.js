@@ -74,17 +74,29 @@ function localAssetStorageRoot(value) {
 const DEFAULT_LOCAL_DATABASE = 'pt_local_auth_000000000000';
 const LOCAL_DATABASE_PATTERN = /^pt_local_auth_[a-z0-9_]{1,24}$/;
 
+function assertIsolatedImageTargetAvailable({ controlledImage = false, trustedImage = false,
+    databaseExists = false, existingRoleCount = 0 } = {}) {
+    if (controlledImage && trustedImage) throw new Error('LOCAL_IMAGE_MODE_CONFLICT');
+    if (controlledImage && (databaseExists || existingRoleCount > 0)) {
+        throw new Error('CONTROLLED_IMAGE_FRESH_TARGET_REQUIRED');
+    }
+    if (trustedImage && (databaseExists || existingRoleCount > 0)) {
+        throw new Error('LOCAL_TRUSTED_IMAGE_FRESH_TARGET_REQUIRED');
+    }
+}
+
 // 复用模式下库名固定，账号与会话因此跨重启保留；--fresh 仍生成一次性随机库。
-function localDatabasePlan({ environment = process.env, fresh = false, randomSuffix, controlledImage = false } = {}) {
+function localDatabasePlan({ environment = process.env, fresh = false, randomSuffix, controlledImage = false, trustedImage = false } = {}) {
     const suffix = randomSuffix || crypto.randomBytes(6).toString('hex');
-    if (fresh || controlledImage) {
-        const slug = controlledImage ? `ci_${suffix}` : suffix;
+    if (controlledImage && trustedImage) throw new Error('LOCAL_IMAGE_MODE_CONFLICT');
+    if (fresh || controlledImage || trustedImage) {
+        const slug = controlledImage ? `ci_${suffix}` : trustedImage ? `tw_${suffix}` : suffix;
         return {
             database: `pt_local_auth_${slug}`,
-            migrationRole: `pt_local_migrate_${slug}`,
-            runtimeRole: `pt_local_runtime_${slug}`,
-            workerRole: `pt_local_worker_${slug}`,
-            cleanupRole: `pt_local_cleanup_${slug}`,
+            migrationRole: `pt_local_migrate_${trustedImage ? suffix : slug}`,
+            runtimeRole: `pt_local_runtime_${trustedImage ? suffix : slug}`,
+            workerRole: `pt_local_worker_${trustedImage ? suffix : slug}`,
+            cleanupRole: `pt_local_cleanup_${trustedImage ? suffix : slug}`,
             slug,
             distSuffix: suffix,
             reuse: false,
@@ -93,7 +105,8 @@ function localDatabasePlan({ environment = process.env, fresh = false, randomSuf
     const configured = typeof environment.PAINTTRACK_LOCAL_DATABASE === 'string'
         ? environment.PAINTTRACK_LOCAL_DATABASE.trim() : '';
     const database = configured || DEFAULT_LOCAL_DATABASE;
-    if (!LOCAL_DATABASE_PATTERN.test(database) || database.startsWith('pt_local_auth_ci_')) throw new Error('LOCAL_DATABASE_NAME_INVALID');
+    if (!LOCAL_DATABASE_PATTERN.test(database) || database.startsWith('pt_local_auth_ci_')
+        || database.startsWith('pt_local_auth_tw_')) throw new Error('LOCAL_DATABASE_NAME_INVALID');
     const slug = database.slice('pt_local_auth_'.length);
     return {
         database,
@@ -121,20 +134,50 @@ function localRolesFromOwner(ownerRole) {
     };
 }
 
-function controlledImageEnvironment(ownerId) {
-    return { PAINTTRACK_LOCAL_CONTROLLED_IMAGE: '1', PAINTTRACK_CONTROLLED_IMAGE_OWNER: ownerId, PAINTTRACK_LOCAL_INTERNAL_GUARD: '1' };
+// 视频档的"这次测什么"必须与 Worker 侧同源，否则目录读到的模型/时长和实际请求会分叉。
+const VIDEO_TRIAL_ENV_KEYS = Object.freeze(['PAINTTRACK_VIDEO_MODEL', 'PAINTTRACK_VIDEO_DURATION_MS',
+    'PAINTTRACK_VIDEO_RESOLUTION', 'PAINTTRACK_VIDEO_ASPECT_RATIO', 'PAINTTRACK_VIDEO_FPS',
+    // 等待窗口长度（毫秒）：必须在白名单里，否则父终端设了也过不到 Worker 子进程。
+    'PAINTTRACK_VIDEO_POLL_BUDGET_MS']);
+
+function controlledImageEnvironment(ownerId, { real = false, realVideo = false, taskType = null } = {}) {
+    return {
+        PAINTTRACK_LOCAL_CONTROLLED_IMAGE: '1',
+        PAINTTRACK_CONTROLLED_IMAGE_OWNER: ownerId,
+        PAINTTRACK_LOCAL_INTERNAL_GUARD: '1',
+        // 受控档的 Worker 原来拿不到这个开关：`copySystemEnvironment` 只放行系统变量白名单，
+        // 在父终端里 export 了也传不进来，于是 `createPhaseTimer()` 恒为 noop——真实轮次里
+        // 一行 `LOCAL_TASK_PHASE` 都不会出现，阶段秒表等于没接。开关必须由启动器自己置位，
+        // 并与 `createWorkerEnvironment()` 的本地 Worker 保持一致。
+        PAINTTRACK_LOCAL_DIAGNOSTICS: '1',
+        // 图生图开关由启动器显式下发，不依赖父终端的变量白名单：Next 目录、提交白名单与
+        // Worker 领取必须读同一份值，漏传任意一处都会变成「任务排队但没人领」。
+        ...(taskType === 'image.edit' ? { PAINTTRACK_TRIAL_OPERATION: 'image.edit' } : {}),
+        ...(real ? { PAINTTRACK_LOCAL_REAL_TRIAL: '1' } : {}),
+        ...(realVideo ? { PAINTTRACK_LOCAL_REAL_VIDEO: '1' } : {}),
+    };
 }
 
-function createNextEnvironment({ runtimeUrl, internalPort, origin, secret, mfaEncryptionKey, suffix, heapMb, mockRouting = false, chargedSubmission = false, authorizationFixtures = false, fixtureEmail = '', assetStorageRoot = null, controlledOwnerId }, source = process.env) {
+function createNextEnvironment({ runtimeUrl, internalPort, origin, secret, mfaEncryptionKey, suffix, heapMb, mockRouting = false, mockImageEdit = false, chargedSubmission = false, imagePriceRead = false, authorizationFixtures = false, fixtureEmail = '', assetStorageRoot = null, controlledOwnerId, controlledTaskType = null, realTrial = false, realVideo = false, trustedImage = false }, source = process.env) {
     const preloadPath = path.join(__dirname, 'local-next-env-preload.cjs').replace(/\\/g, '/');
     const storageRoot = localAssetStorageRoot(assetStorageRoot);
     return {
         ...copySystemEnvironment(source),
         ...(storageRoot ? { PAINTTRACK_ASSET_STORAGE_ROOT: storageRoot } : {}),
         NODE_ENV: 'development', DATABASE_URL: runtimeUrl, PORT: String(internalPort),
-        ...(controlledOwnerId ? controlledImageEnvironment(controlledOwnerId) : {}),
+        ...(controlledOwnerId ? controlledImageEnvironment(controlledOwnerId, { real: realTrial, realVideo, taskType: controlledTaskType }) : {}),
+        ...(trustedImage ? { [require('../lib/server/tasks/localTrustedImage').FLAG]: '1' } : {}),
+        // 模型名必须与 Worker 侧同源，否则目录读到的模型和实际请求的模型会分叉。
+        ...(realTrial && source.PAINTTRACK_TRIAL_MODEL ? { PAINTTRACK_TRIAL_MODEL: source.PAINTTRACK_TRIAL_MODEL } : {}),
+        // 视频档的模型/时长/清晰度/比例同理：Next 侧目录与 Worker 侧必须读同一份配置。
+        ...(realVideo ? Object.fromEntries(VIDEO_TRIAL_ENV_KEYS
+            .filter(key => source[key] !== undefined && source[key] !== '')
+            .map(key => [key, source[key]])) : {}),
         ...(mockRouting ? { PAINTTRACK_LOCAL_MOCK_ROUTING: '1' } : {}),
+        ...(mockImageEdit ? { PAINTTRACK_LOCAL_MOCK_IMAGE_EDIT: '1' } : {}),
         ...(chargedSubmission ? { PAINTTRACK_CHARGED_SUBMISSION: '1' } : {}),
+        ...(imagePriceRead ? { PAINTTRACK_IMAGE_PRICE_READ: '1' } : {}),
+        ...(source.PAINTTRACK_DEV_DISABLE_WEBPACK_CACHE === '1' ? { PAINTTRACK_DEV_DISABLE_WEBPACK_CACHE: '1' } : {}),
         APP_BASE_URL: origin, AUTH_ALLOW_LOCAL_HTTP: '1', PAINTTRACK_LOCAL_MAILBOX: '1',
         ...(authorizationFixtures ? { PAINTTRACK_DEV_ADMIN_FIXTURE_EMAIL: fixtureEmail } : {}),
         PAINTTRACK_LOCAL_MAILBOX_SECRET: secret,
@@ -147,7 +190,22 @@ function createNextEnvironment({ runtimeUrl, internalPort, origin, secret, mfaEn
     };
 }
 
-function createWorkerEnvironment(workerUrl, source = process.env, { mockRouting = false, assetStorageRoot = null } = {}) {
+function createTrustedImageWorkerEnvironment(workerUrl, assetStorageRoot, source = process.env) {
+    if (typeof workerUrl !== 'string' || !workerUrl || typeof assetStorageRoot !== 'string' || !path.isAbsolute(assetStorageRoot)) {
+        throw new TypeError('Trusted image worker environment requires isolated paths');
+    }
+    const { FLAG } = require('../lib/server/tasks/localTrustedImage');
+    return {
+        ...copySystemEnvironment(source),
+        NODE_ENV: 'development',
+        [FLAG]: '1',
+        PAINTTRACK_LOCAL_INTERNAL_GUARD: '1',
+        PAINTTRACK_WORKER_DATABASE_URL: workerUrl,
+        PAINTTRACK_ASSET_STORAGE_ROOT: path.resolve(assetStorageRoot),
+    };
+}
+
+function createWorkerEnvironment(workerUrl, source = process.env, { mockRouting = false, mockImageEdit = false, assetStorageRoot = null } = {}) {
     if (typeof workerUrl !== 'string' || !workerUrl) throw new TypeError('workerUrl is required');
     const storageRoot = localAssetStorageRoot(assetStorageRoot);
     const env = {
@@ -159,6 +217,7 @@ function createWorkerEnvironment(workerUrl, source = process.env, { mockRouting 
         // 仅本地入口：失败时把脱敏诊断打到本终端，便于定位自由文本被折叠成 TASK_FAILED 的原因。
         PAINTTRACK_LOCAL_DIAGNOSTICS: '1',
         ...(mockRouting ? { PAINTTRACK_LOCAL_MOCK_ROUTING: '1', PAINTTRACK_LOCAL_INTERNAL_GUARD: '1' } : {}),
+        ...(mockImageEdit ? { PAINTTRACK_LOCAL_MOCK_IMAGE_EDIT: '1' } : {}),
     };
     if (source.PAINTTRACK_WORKER_ID) env.PAINTTRACK_WORKER_ID = source.PAINTTRACK_WORKER_ID;
     return env;
@@ -222,31 +281,40 @@ function localRoleUrl(adminUrl, role, password, database) {
 
 async function grantLocalSnapshotInsert(owner, runtimeRole) {
     if (!/^pt_local_runtime_[a-z0-9_]{1,24}$/.test(runtimeRole)) throw new Error('INVALID_LOCAL_ROUTE_ROLE');
-    await owner.query(`GRANT INSERT(logical_model_pk,route_snapshot,route_snapshot_version,route_snapshot_hash) ON generation_tasks TO "${runtimeRole}"`);
+    // 列集与 Web/收费路径同源：三处各写一份 SQL 迟早漏一处，表象是「本地能提交、线上 42501」。
+    const { ROUTE_SNAPSHOT_COLUMNS } = require('../lib/server/db/runtimePermissions');
+    await owner.query(`GRANT INSERT(${ROUTE_SNAPSHOT_COLUMNS}) ON generation_tasks TO "${runtimeRole}"`);
 }
 
-async function prepareLocalMockRouting(owner, runtimeRole) {
+async function prepareLocalMockRouting(owner, runtimeRole, { allowImageEdit = false } = {}) {
     if (!/^pt_local_runtime_[a-z0-9_]{1,24}$/.test(runtimeRole)) throw new Error('INVALID_LOCAL_MOCK_ROLE');
     const { models } = require('../lib/server/tasks/localMockCatalog');
     for (const model of models) {
-        // 复用同一本地库时这条准备会重复执行；固定 ID 必须幂等，且不覆盖已有目录配置。
+        // 复用同一本地库时这条准备会重复执行；固定 ID 必须幂等，且不覆盖身份字段。
+        const operations = model.mediaType === 'image' && allowImageEdit
+            ? ['image.generate', 'image.edit'] : [model.operation];
         await owner.query(`INSERT INTO logical_models (id, logical_model_id, display_name, media_type, supported_operations, enabled)
-            VALUES ($1::uuid, $2, $3, $4, $5::jsonb, false) ON CONFLICT (id) DO NOTHING`,
-        [model.id, model.logicalModelId, `Synthetic ${model.mediaType} fixture`, model.mediaType, JSON.stringify([model.operation])]);
+            VALUES ($1::uuid, $2, $3, $4, $5::jsonb, false)
+            ON CONFLICT (id) DO UPDATE SET supported_operations = EXCLUDED.supported_operations`,
+        [model.id, model.logicalModelId, `Synthetic ${model.mediaType} fixture`, model.mediaType, JSON.stringify(operations)]);
     }
     await grantLocalSnapshotInsert(owner, runtimeRole);
 }
 
-async function prepareControlledImage(owner, runtimeRole, fixture) {
-    const { logicalModelId, modelPk, publicModel } = require('../lib/server/tasks/controlledImageDevelopment');
+async function prepareControlledImage(owner, runtimeRole, fixture, profile) {
+    const { logicalModelId, modelPk, publicModel } = profile;
     const { hashPassword } = require('../lib/server/registration');
     const hash = await hashPassword(fixture.password);
     delete fixture.password;
     await owner.query('BEGIN');
     try {
         await owner.query("INSERT INTO users (id,email,password_hash,email_verified_at) VALUES ($1,$2,$3,now())", [fixture.ownerId, fixture.fixtureEmail, hash]);
+        // 目录行与 profile 声明必须同源：这里写死 `["image.generate"]` 时，
+        // profile 加了 `image.edit` 就会出现「后台看到只支持生图、实际路由支持图生图」，
+        // 这种不一致不会报错，只会在排查时把人误导到错误的方向。
         await owner.query(`INSERT INTO logical_models (id,logical_model_id,display_name,media_type,supported_operations,enabled)
-            VALUES ($1,$2,$3,'image','["image.generate"]'::jsonb,false)`, [modelPk, logicalModelId, publicModel.displayName]);
+            VALUES ($1,$2,$3,'image',$4::jsonb,false)`, [modelPk, logicalModelId, publicModel.displayName,
+            JSON.stringify(publicModel.operations)]);
         await grantLocalSnapshotInsert(owner, runtimeRole);
         await owner.query('COMMIT');
     } catch (error) {
@@ -256,30 +324,184 @@ async function prepareControlledImage(owner, runtimeRole, fixture) {
 }
 
 function localExecutionOptions(args = [], environment = {}) {
+    const mockRouting = args.includes('--mock') || environment.PAINTTRACK_LOCAL_MOCK_ROUTING === '1';
+    const mockImageEdit = args.includes('--mock-image-edit') || environment.PAINTTRACK_LOCAL_MOCK_IMAGE_EDIT === '1';
+    if (mockImageEdit && !mockRouting) throw new Error('LOCAL_MOCK_IMAGE_EDIT_REQUIRES_MOCK');
+    if (mockImageEdit && environment.PAINTTRACK_CHARGED_SUBMISSION === '1') {
+        throw new Error('LOCAL_MOCK_IMAGE_EDIT_CHARGED_CONFLICT');
+    }
     return {
-        mockRouting: args.includes('--mock') || environment.PAINTTRACK_LOCAL_MOCK_ROUTING === '1',
+        mockRouting,
+        mockImageEdit,
         localWorker: args.includes('--worker') || environment.PAINTTRACK_LOCAL_WORKER === '1',
     };
 }
 
+function localWorkflowWorkerLaunch(args = [], environment = {}) {
+    if (!args.includes('--workflow-worker')) return false;
+    const hasSpecialHostEnvironment = Object.keys(environment).some(key => (
+        /^PAINTTRACK_(?:TRIAL_|VIDEO_|LOCAL_REAL_|CONTROLLED_IMAGE_)/.test(key)
+        || key === 'PAINTTRACK_WORKER_PROVIDER'
+    ) && ![undefined, '', '0'].includes(environment[key]));
+    if (args.some(arg => arg !== '--workflow-worker' && arg !== '--fresh')
+        || ['PAINTTRACK_LOCAL_WORKER', 'PAINTTRACK_LOCAL_MOCK_ROUTING', 'PAINTTRACK_LOCAL_MOCK_IMAGE_EDIT']
+            .some(key => environment[key] === '1')
+        || environment.PAINTTRACK_LOCAL_TRUSTED_IMAGE !== undefined
+        || environment.PAINTTRACK_LOCAL_CONTROLLED_IMAGE !== undefined
+        || hasSpecialHostEnvironment) throw new Error('LOCAL_WORKFLOW_WORKER_MODE_CONFLICT');
+    // This preparation-only slice must never migrate or grant permissions on the normal development database.
+    if (!args.includes('--fresh') || environment.PAINTTRACK_LOCAL_DATABASE?.trim()) {
+        throw new Error('LOCAL_WORKFLOW_WORKER_FRESH_TARGET_REQUIRED');
+    }
+    return true;
+}
+
+async function prepareLocalProjectionPermissions(projectionAdmin, grantBase, { grantReadiness, readinessRoles } = {}) {
+    try {
+        await projectionAdmin.connect();
+        await grantBase(projectionAdmin);
+        if (readinessRoles && await grantReadiness(projectionAdmin, readinessRoles) !== true) {
+            throw new Error('LOCAL_WORKFLOW_READINESS_GRANT_REQUIRED');
+        }
+    } finally {
+        await projectionAdmin.end();
+    }
+}
+
+// 收费提交只在两种情况下允许启动：一次性全新库（--fresh），或显式声明「目标库就是收费验收库」。
+// 声明必须写成库名而不是布尔开关：布尔开关会让「手一抖指到有历史账务的库」变成合法启动。
+const CHARGED_ACCEPTANCE_DATABASE_ENV = 'PAINTTRACK_CHARGED_ACCEPTANCE_DATABASE';
+
+function chargedAcceptanceDatabase(environment = {}) {
+    const raw = environment[CHARGED_ACCEPTANCE_DATABASE_ENV];
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    if (!value) return '';
+    // 受控图库（pt_local_auth_ci_*）本来就被 CHARGED 组合拒绝，这里再挡一次，避免绕过 localDatabasePlan 直接声明。
+    if (!LOCAL_DATABASE_PATTERN.test(value) || value.startsWith('pt_local_auth_ci_')) {
+        throw new Error('CHARGED_ACCEPTANCE_DATABASE_INVALID');
+    }
+    return value;
+}
+
+function assertLedgerLaunchCombination(environment = process.env, controlledImage = null, args = []) {
+    const charged = environment.PAINTTRACK_CHARGED_SUBMISSION === '1';
+    const settlement = environment.PAINTTRACK_LOCAL_SETTLEMENT === '1';
+    if (charged && !settlement) throw new Error('CHARGED_SUBMISSION_REQUIRES_SETTLEMENT_HOST');
+    // 原边界是「必须 --fresh 全新库」；收窄后仍是「必须有一次性全新库或显式验收库声明」之一。
+    // 收窄掉的是「只能在一次性库里跑」，保留的是「不允许无声明地跑在既有库上」。
+    if (charged && !args.includes('--fresh') && !chargedAcceptanceDatabase(environment)) {
+        throw new Error('CHARGED_ACCEPTANCE_DATABASE_REQUIRED');
+    }
+    if (controlledImage && (charged || settlement)) throw new Error('CONTROLLED_IMAGE_LEDGER_MODE_CONFLICT');
+    if (args.includes('--image-price-read') && (!charged || !localExecutionOptions(args, environment).mockRouting)) {
+        throw new Error('IMAGE_PRICE_READ_REQUIRES_CHARGED_MOCK');
+    }
+    return Object.freeze({ chargedSubmission: charged, settlementEnabled: settlement });
+}
+
+// 声明必须与这次真正连上的库名逐字相同；只声明不比对等于没声明。
+function assertChargedAcceptanceTarget(environment = {}, args = [], database) {
+    if (environment.PAINTTRACK_CHARGED_SUBMISSION !== '1') return null;
+    if (typeof database !== 'string' || !database) throw new Error('CHARGED_ACCEPTANCE_DATABASE_UNKNOWN');
+    if (args.includes('--fresh')) return Object.freeze({ database, scope: 'fresh', declared: false });
+    const declared = chargedAcceptanceDatabase(environment);
+    if (declared !== database) throw new Error('CHARGED_ACCEPTANCE_DATABASE_MISMATCH');
+    return Object.freeze({ database, scope: 'declared', declared: true });
+}
+
+// 启动副作用之前的只读核对：有未结清账务就拒绝启动，不自动补账、不回滚历史。
+// 「未结清」= 有 reservation 但没有对应 settlement（终态裁决只追加一行到 credit_settlements），
+// 或账户仍挂着 reserved_tenths（说明冻结没被终态收敛，属于账务漂移）。
+async function assertChargedAcceptanceSettled(client, scope) {
+    if (!scope) return null;
+    const row = (await client.query(`SELECT
+        (SELECT count(*) FROM public.credit_reservations r
+           LEFT JOIN public.credit_settlements s ON s.task_id = r.task_id
+          WHERE s.task_id IS NULL) AS open_reservations,
+        (SELECT count(*) FROM public.credit_accounts WHERE reserved_tenths > 0) AS frozen_accounts`)).rows[0] || {};
+    const openReservations = Number(row.open_reservations ?? 0);
+    const frozenAccounts = Number(row.frozen_accounts ?? 0);
+    if (openReservations > 0 || frozenAccounts > 0) {
+        const error = new Error('CHARGED_ACCEPTANCE_DATABASE_HAS_OPEN_LEDGER');
+        error.chargedLedger = Object.freeze({ openReservations, frozenAccounts });
+        throw error;
+    }
+    return Object.freeze({ openReservations, frozenAccounts });
+}
+
 function controlledImageLaunch(args, environment) {
-    const requested = args.includes('--controlled-image');
+    const real = args.includes('--real-trial');
+    const realVideo = args.includes('--real-video');
+    const requested = args.includes('--controlled-image') || real || realVideo;
     if (environment.PAINTTRACK_LOCAL_CONTROLLED_IMAGE !== undefined) throw new Error('CONTROLLED_IMAGE_LAUNCHER_REQUIRED');
     if (!requested) return null;
-    const { conflictingEnvironment, fixtureEmail } = require('../lib/server/tasks/controlledImageDevelopment');
-    if (args.length !== 1 || conflictingEnvironment(environment)
+    if (real && realVideo) throw new Error('CONTROLLED_IMAGE_MODE_CONFLICT');
+    const rest = args.filter(arg => !['--controlled-image', '--real-trial', '--real-video'].includes(arg));
+    const { conflictingEnvironment } = require('../lib/server/tasks/controlledImageDevelopment');
+    if (rest.length !== 0 || conflictingEnvironment(environment)
         || ['PAINTTRACK_LOCAL_DATABASE', 'PAINTTRACK_ASSET_STORAGE_ROOT'].some(key => environment[key])) {
         throw new Error('CONTROLLED_IMAGE_MODE_CONFLICT');
     }
+    let profile;
+    if (realVideo) {
+        const { buildVideoProfile } = require('../lib/server/tasks/localVideoTrialProfile');
+        profile = buildVideoProfile({ ...environment, PAINTTRACK_LOCAL_REAL_VIDEO: '1' });
+    } else {
+        const { resolveProfile } = require('../lib/server/tasks/localImageTrialProfile');
+        profile = resolveProfile(real ? { ...environment, PAINTTRACK_LOCAL_REAL_TRIAL: '1' } : {});
+    }
+    // 真实档（含视频）必须在启动前拿到全部试跑参数；缺一个就拒绝启动，避免先起服务再发现没有许可。
+    if (real || realVideo) {
+        const required = ['PAINTTRACK_TRIAL_CREDENTIAL_FILE', 'PAINTTRACK_TRIAL_PERMIT_ID',
+            'PAINTTRACK_TRIAL_SUBMISSIONS', 'PAINTTRACK_TRIAL_QUERIES', 'PAINTTRACK_TRIAL_DOWNLOADS'];
+        if (required.some(key => environment[key] === undefined || environment[key] === '')) {
+            throw new Error('REAL_TRIAL_CONFIG_REQUIRED');
+        }
+    }
+    // 视频档额外核一次"许可够不够覆盖等待窗口"。真实轮次里提交会先按最坏情况预扣额度，
+    // 等到轮询第 N 次才被门禁拦住，结果就是"已计费、拿不回"。所以覆盖不了直接拒绝启动，
+    // 并把需要的次数算进错误信息里（窗口默认 20 分钟，PAINTTRACK_VIDEO_POLL_BUDGET_MS 可调）。
+    if (realVideo) {
+        const { assertPermitCoversPlan, planVideoPolling, resolvePollBudget } = require('../lib/server/tasks/videoPollPlan');
+        assertPermitCoversPlan(
+            planVideoPolling(resolvePollBudget(environment)),
+            Number(environment.PAINTTRACK_TRIAL_QUERIES),
+        );
+    }
+    // 受控档的邮箱是固定夹具，`INVALID_INPUT` 只可能来自口令；不拆开就会让终端
+    // 只看到 `INVALID_INPUT INVALID_INPUT`，无法判断是"没设置"还是"设置得不合格"。
+    const configuredPassword = environment.PAINTTRACK_CONTROLLED_IMAGE_PASSWORD;
+    if (configuredPassword === undefined || configuredPassword === '') {
+        throw new Error('CONTROLLED_IMAGE_PASSWORD_REQUIRED');
+    }
     const { validateInput } = require('../lib/server/registration');
-    const { password } = validateInput('register', { email: fixtureEmail, password: environment.PAINTTRACK_CONTROLLED_IMAGE_PASSWORD });
-    return { ownerId: crypto.randomUUID(), password, fixtureEmail };
+    let password;
+    try {
+        ({ password } = validateInput('register', { email: profile.fixtureEmail, password: configuredPassword }));
+    } catch {
+        // 只报码，永不回显口令本身。
+        throw new Error('CONTROLLED_IMAGE_PASSWORD_INVALID');
+    }
+    // operation 在启动时定死并下发给 Next 与 Worker：写错了要现在拒绝，不能等提交时
+    // 才发现「路由说支持、Worker 只领另一种」，那种形态只会表现成任务永远排队。
+    const { controlledTaskTypeFor } = require('../lib/server/tasks/controlledTrialProfile');
+    const taskType = controlledTaskTypeFor(profile, environment);
+    if (taskType === 'image.edit' && !(profile.publicModel.operations ?? []).includes('image.edit')) {
+        throw new Error('REAL_TRIAL_OPERATION_UNDECLARED');
+    }
+    return { ownerId: crypto.randomUUID(), password, fixtureEmail: profile.fixtureEmail, real, realVideo, taskType, profile };
 }
 
 async function provision() {
     if (process.env.NODE_ENV === 'production') throw new Error('Development only');
+    const workflowWorker = localWorkflowWorkerLaunch(process.argv.slice(2), process.env);
     const controlledImage = controlledImageLaunch(process.argv.slice(2), process.env);
-    const { mockRouting, localWorker } = localExecutionOptions(process.argv.slice(2), process.env);
+    const { trustedImageLaunch } = require('../lib/server/tasks/localTrustedImage');
+    const trustedImage = trustedImageLaunch(process.argv.slice(2), process.env);
+    if (controlledImage && trustedImage) throw new Error('LOCAL_IMAGE_MODE_CONFLICT');
+    if (!process.argv.includes('--prune')) assertLedgerLaunchCombination(process.env, controlledImage, process.argv.slice(2));
+    const { mockRouting, mockImageEdit, localWorker } = localExecutionOptions(process.argv.slice(2), process.env);
+    const imagePriceRead = process.argv.includes('--image-price-read');
     // `--prune` 是维护入口：只清理 `.next_local_*` 与历史本地库，不启动任何服务，
     // 因此也不做 Next 环境文件检查。默认 dry-run，加 `--yes` 才真删。
     if (process.argv.includes('--prune')) {
@@ -307,19 +529,21 @@ async function provision() {
     const adminUrl = localAdminUrl(process.env.LOCAL_DATABASE_ADMIN_URL);
     assertNoNextEnvironmentFiles(root);
     const { Client } = require('pg');
-    const { migrateDatabase, ledgerOwnerRole } = require('../lib/server/db/migrate');
+    const { migrateDatabase, ledgerOwnerRole, workflowReadinessOwnerRole } = require('../lib/server/db/migrate');
     // 默认复用同一个本地库：账号、登录会话、任务与资产跨重启保留。
     // 需要干净环境时加 --fresh，退回一次性随机库的原行为。
-    const fresh = Boolean(controlledImage) || process.argv.includes('--fresh');
+    const fresh = Boolean(controlledImage || trustedImage) || process.argv.includes('--fresh');
     let plan;
     try {
-        plan = localDatabasePlan({ fresh, controlledImage: Boolean(controlledImage) });
+        plan = localDatabasePlan({ fresh, controlledImage: Boolean(controlledImage), trustedImage });
     } catch (error) {
         // 只回显固定错误码，不回显用户输入，便于排障又不泄露值。
         if (/^[A-Z_]{4,64}$/.test(error.message)) console.error(error.message);
         throw error;
     }
     const { database } = plan;
+    // 收费开启时先把「这次跑在哪个库、凭什么允许」定死，后面的核对与日志都用同一份结论。
+    const chargedScope = assertChargedAcceptanceTarget(process.env, process.argv.slice(2), database);
     // 随机后缀只用于一次性资源（Next dist 目录、开发管理员 fixture 邮箱），不参与数据库命名。
     const suffix = plan.distSuffix;
     const authorizationFixtures = process.argv.includes('--authorization-fixtures');
@@ -327,7 +551,8 @@ async function provision() {
     const ordinaryStorage = path.join(root, '.local-assets');
     const assetStorageRoot = controlledImage
         ? path.join(ordinaryStorage, `controlled-${suffix}`)
-        : localAssetStorageRoot(process.env.PAINTTRACK_ASSET_STORAGE_ROOT) || ordinaryStorage;
+        : trustedImage ? path.join(ordinaryStorage, `trusted-${suffix}`)
+            : localAssetStorageRoot(process.env.PAINTTRACK_ASSET_STORAGE_ROOT) || ordinaryStorage;
     fs.mkdirSync(controlledImage ? ordinaryStorage : assetStorageRoot, { recursive: true, mode: 0o700 });
     if (controlledImage) fs.mkdirSync(assetStorageRoot, { mode: 0o700 });
     const port = Number(process.env.PORT || 3000);
@@ -355,6 +580,7 @@ async function provision() {
             `SELECT d.datname, pg_get_userbyid(d.datdba) AS owner FROM pg_database d WHERE d.datname = $1`,
             [database],
         )).rows[0];
+        if (workflowWorker && existing) throw new Error('LOCAL_WORKFLOW_WORKER_FRESH_TARGET_REQUIRED');
         // 复用既有库时沿用它的 owner 命名，兼容历史随机库 pt_local_auth_<suffix> → pt_local_migrate_<suffix>。
         const derived = existing ? localRolesFromOwner(existing.owner) : null;
         if (existing && !derived && existing.owner !== plan.migrationRole) {
@@ -387,7 +613,9 @@ async function provision() {
             'SELECT rolname FROM pg_roles WHERE rolname = ANY($1::text[])',
             [[migrationRole, runtimeRole, workerRole, cleanupRole]],
         )).rows.map((row) => row.rolname));
-        if (controlledImage && (existing || known.size)) throw new Error('CONTROLLED_IMAGE_FRESH_TARGET_REQUIRED');
+        assertIsolatedImageTargetAvailable({ controlledImage: Boolean(controlledImage), trustedImage,
+            databaseExists: Boolean(existing), existingRoleCount: known.size });
+        if (workflowWorker && known.size > 0) throw new Error('LOCAL_WORKFLOW_WORKER_FRESH_TARGET_REQUIRED');
         for (const [role, password] of [
             [migrationRole, passwords.migration],
             [runtimeRole, passwords.runtime],
@@ -421,33 +649,77 @@ async function provision() {
     const owner = new Client({ connectionString: migrationUrl });
     try {
         await owner.connect();
+        // 迁移之后、授权与任何服务启动之前核对历史账务：有未结清就停在这里。
+        try {
+            await assertChargedAcceptanceSettled(owner, chargedScope);
+        } catch (error) {
+            if (error.chargedLedger) {
+                console.error(`${error.message} database=${database} openReservations=${error.chargedLedger.openReservations} frozenAccounts=${error.chargedLedger.frozenAccounts}`);
+            }
+            throw error;
+        }
         await owner.query('REVOKE ALL ON SCHEMA public FROM PUBLIC');
         await owner.query(`GRANT CONNECT ON DATABASE ${database} TO ${runtimeRole}, ${workerRole}, ${cleanupRole}`);
         await owner.query(`GRANT USAGE ON SCHEMA public TO ${runtimeRole}, ${workerRole}, ${cleanupRole}`);
         const permissions = require('../lib/server/db/runtimePermissions');
         if (mockRouting) {
-            await prepareLocalMockRouting(owner, runtimeRole);
+            await prepareLocalMockRouting(owner, runtimeRole, { allowImageEdit: mockImageEdit });
             // 固定FK身份仅供合成路由，公共目录保持禁用，不冒充正式动态目录。
         }
-        if (controlledImage) await prepareControlledImage(owner, runtimeRole, controlledImage);
+        if (trustedImage) {
+            const { seedTrustedImageCatalog } = require('../lib/server/tasks/localTrustedImage');
+            await seedTrustedImageCatalog(owner);
+            // grantWebRuntimePermissions below already grants exactly ROUTE_SNAPSHOT_COLUMNS.
+            // Keep this mode on the shared least-privilege grant path instead of layering a duplicate grant.
+        }
+        if (controlledImage) await prepareControlledImage(owner, runtimeRole, controlledImage, controlledImage.profile);
         await permissions.grantWebRuntimePermissions(owner, runtimeRole);
+        await permissions.grantWorkerRuntimePermissions(owner, workerRole);
         const projectionAdmin = new Client({ connectionString: databaseUrlForTarget(adminUrl, database), connectionTimeoutMillis: 3000 });
-        try {
-            await projectionAdmin.connect();
-            await permissions.grantAdminModelsProjectionPermission(projectionAdmin, runtimeRole);
-        } finally { await projectionAdmin.end(); }
+        await prepareLocalProjectionPermissions(projectionAdmin, async (adminClient) => {
+            // Owner functions are authorized from the separately validated local admin connection.
+            // Before migration registration all workflow functions are absent, so the helper is a no-op.
+            const { workflowOwnerRole, adminModelsOwnerRole, adminTaskActionsOwnerRole } = require('../lib/server/db/migrate');
+            await permissions.grantAdminModelsProjectionPermission(adminClient, runtimeRole);
+            await permissions.grantAdminProvidersProjectionPermission(adminClient, runtimeRole);
+            await permissions.grantAdminPricingProjectionPermission(adminClient, runtimeRole);
+            await permissions.grantAdminAuditProjectionPermission(adminClient, runtimeRole);
+            await permissions.grantAdminProviderCallsProjectionPermission(adminClient, runtimeRole);
+            await permissions.grantAdminModelTogglePermission(adminClient, runtimeRole, adminModelsOwnerRole(database), migrationRole);
+            await permissions.grantAdminTaskActionsPermission(adminClient, runtimeRole, adminTaskActionsOwnerRole(database), migrationRole);
+            await permissions.grantWorkflowRuntimePermissions(adminClient, runtimeRole, workflowOwnerRole(database), migrationRole);
+            await permissions.grantWorkflowWorkerPermission(adminClient, workerRole, workflowOwnerRole(database), migrationRole);
+            await permissions.grantCleanupRuntimePermissions(owner, cleanupRole, {
+                adminClient,
+                ownerRole: adminModelsOwnerRole(database),
+                migrationRole,
+            });
+        }, workflowWorker ? {
+            grantReadiness: permissions.grantWorkflowReadinessPermissions,
+            readinessRoles: {
+                webRole: runtimeRole,
+                workerRole,
+                ownerRole: workflowReadinessOwnerRole(database),
+                migrationRole,
+            },
+        } : undefined);
+        // The dedicated child is not wired yet. Never fall through to ordinary Next or Worker.
+        if (workflowWorker) throw new Error('LOCAL_WORKFLOW_WORKER_CHILD_NOT_WIRED');
         // 收费入口默认关闭；只有显式开启时才追加账务函数的执行权。
         // 函数属主是 NOLOGIN 的账本 owner，执行权必须由能切换为该 owner 的管理员身份追加。
         if (process.env.PAINTTRACK_CHARGED_SUBMISSION === '1') {
-            const ledgerAdmin = new Client({ connectionString: adminUrl });
+            const ledgerAdmin = new Client({ connectionString: databaseUrlForTarget(adminUrl, database) });
             try {
                 await ledgerAdmin.connect();
                 await permissions.grantChargedSubmissionPermissions(ledgerAdmin, runtimeRole, ledgerOwnerRole(database));
+                if (imagePriceRead) await permissions.grantImagePriceHeadReadPermission(ledgerAdmin, runtimeRole);
             } finally { await ledgerAdmin.end(); }
         }
-        await permissions.grantWorkerRuntimePermissions(owner, workerRole);
-        // 清理角色每次启动都重放授权：复用库时角色已存在，权限需要与当前代码一致。
-        await permissions.grantCleanupRuntimePermissions(owner, cleanupRole);
+        // 收费开启必须可事后核对：哪个库、什么凭证允许、权限来自哪种身份。不含连接串与口令。
+        if (chargedScope) {
+            console.log(`CHARGED_SUBMISSION_ENABLED database=${chargedScope.database} scope=${chargedScope.scope} permissions=ledger-owner-functions grants=applied`);
+        }
+        // 清理角色授权在上方管理员连接中与受控函数属主完成。
     } catch (error) {
         if (controlledImage) console.error('CONTROLLED_IMAGE_DATABASE_SETUP_FAILED');
         throw error;
@@ -491,24 +763,61 @@ async function provision() {
     const nextEnv = createNextEnvironment({
         runtimeUrl, internalPort, origin, secret, mfaEncryptionKey, suffix, heapMb,
         authorizationFixtures, fixtureEmail, assetStorageRoot,
-        mockRouting, controlledOwnerId: controlledImage?.ownerId,
-        chargedSubmission: process.env.PAINTTRACK_CHARGED_SUBMISSION === '1',
+        mockRouting, mockImageEdit, controlledOwnerId: controlledImage?.ownerId,
+        controlledTaskType: controlledImage?.taskType ?? null,
+        realTrial: controlledImage?.real === true,
+        realVideo: controlledImage?.realVideo === true,
+        chargedSubmission: Boolean(chargedScope), imagePriceRead, trustedImage,
     });
 
     assertNoNextEnvironmentFiles(root);
-    console.log(`LOCAL_MODEL_SOURCE=${controlledImage ? 'controlled-synthetic-image' : mockRouting ? 'mock' : 'database'}`);
-    console.log(`LOCAL_WORKER=${localWorker || controlledImage ? 'enabled' : 'disabled'}`);
-    const nextProcess = spawn(process.execPath, [path.join(root, 'node_modules/next/dist/bin/next'), 'dev', '--hostname', '127.0.0.1', '--port', String(internalPort)], {
+    console.log(`LOCAL_MODEL_SOURCE=${trustedImage ? 'trusted-synthetic-database'
+        : controlledImage
+            ? (controlledImage.realVideo ? 'controlled-real-video'
+                : controlledImage.real ? 'controlled-real-image' : 'controlled-synthetic-image')
+            : mockRouting ? 'mock' : 'database'}`);
+    console.log(`LOCAL_WORKER=${localWorker || controlledImage || trustedImage ? 'enabled' : 'disabled'}`);
+    // 本地开发默认走 Turbopack：首编 /studio 的峰值内存比 webpack 低约 0.8GB、耗时约为其 1/2.5。
+    // 需要退回 webpack 对照排查时设 PAINTTRACK_DEV_WEBPACK=1。
+    const devBundlerArgs = process.env.PAINTTRACK_DEV_WEBPACK === '1' ? [] : ['--turbopack'];
+    const nextProcess = spawn(process.execPath, [path.join(root, 'node_modules/next/dist/bin/next'), 'dev', ...devBundlerArgs, '--hostname', '127.0.0.1', '--port', String(internalPort)], {
         cwd: root, env: nextEnv, stdio: ['ignore', 'inherit', 'inherit'],
     });
-    const controlledWorker = controlledImage ? spawn(process.execPath, [path.join(root, 'scripts/local-controlled-image-worker.js')], {
+    // 真实档只把试跑参数传给 Worker 子进程；凭据本身不进来，只传文件路径。
+    // 视频档传的是"这次测什么"（模型/时长/清晰度/比例），不是生图的模型名变量。
+    const realTrialWorker = controlledImage?.real === true || controlledImage?.realVideo === true;
+    const trialWorkerEnvironment = realTrialWorker ? {
+        ...(controlledImage.real ? { PAINTTRACK_TRIAL_MODEL: controlledImage.profile.logicalModelId } : {}),
+        ...(controlledImage.realVideo ? Object.fromEntries(VIDEO_TRIAL_ENV_KEYS
+            .filter(key => process.env[key] !== undefined && process.env[key] !== '')
+            .map(key => [key, process.env[key]])) : {}),
+        PAINTTRACK_TRIAL_CREDENTIAL_FILE: process.env.PAINTTRACK_TRIAL_CREDENTIAL_FILE,
+        PAINTTRACK_TRIAL_PERMIT_ID: process.env.PAINTTRACK_TRIAL_PERMIT_ID,
+        PAINTTRACK_TRIAL_SUBMISSIONS: process.env.PAINTTRACK_TRIAL_SUBMISSIONS,
+        PAINTTRACK_TRIAL_QUERIES: process.env.PAINTTRACK_TRIAL_QUERIES,
+        PAINTTRACK_TRIAL_DOWNLOADS: process.env.PAINTTRACK_TRIAL_DOWNLOADS,
+        // 恢复已付费作业时才给：只在本次许可里点名一个任务，Worker 也只领取这一个任务。
+        ...(process.env.PAINTTRACK_TRIAL_RESUME_TASK_ID
+            ? { PAINTTRACK_TRIAL_RESUME_TASK_ID: process.env.PAINTTRACK_TRIAL_RESUME_TASK_ID } : {}),
+    } : {};
+    const controlledWorkerScript = controlledImage?.realVideo
+        ? 'scripts/local-real-video-worker.js'
+        : controlledImage?.real ? 'scripts/local-real-image-worker.js' : 'scripts/local-controlled-image-worker.js';
+    const controlledWorker = controlledImage ? spawn(process.execPath, [path.join(root, controlledWorkerScript)], {
         cwd: root, stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-        env: { ...copySystemEnvironment(process.env), NODE_ENV: 'development', ...controlledImageEnvironment(controlledImage.ownerId),
-            PAINTTRACK_WORKER_DATABASE_URL: workerUrl, PAINTTRACK_ASSET_STORAGE_ROOT: assetStorageRoot },
+        env: { ...copySystemEnvironment(process.env), NODE_ENV: 'development',
+            ...controlledImageEnvironment(controlledImage.ownerId,
+                { real: controlledImage.real, realVideo: controlledImage.realVideo, taskType: controlledImage.taskType }),
+            PAINTTRACK_WORKER_DATABASE_URL: workerUrl, PAINTTRACK_ASSET_STORAGE_ROOT: assetStorageRoot,
+            ...trialWorkerEnvironment },
+    }) : null;
+    const trustedImageWorker = trustedImage ? spawn(process.execPath, [path.join(root, 'scripts/local-trusted-image-worker.js')], {
+        cwd: root, stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+        env: createTrustedImageWorkerEnvironment(workerUrl, assetStorageRoot),
     }) : null;
     const workerProcess = localWorker
         ? spawn(process.execPath, [path.join(root, 'lib/server/worker/index.js')], {
-            cwd: root, env: createWorkerEnvironment(workerUrl, process.env, { mockRouting, assetStorageRoot }), stdio: ['ignore', 'inherit', 'inherit'],
+            cwd: root, env: createWorkerEnvironment(workerUrl, process.env, { mockRouting, mockImageEdit, assetStorageRoot }), stdio: ['ignore', 'inherit', 'inherit'],
         })
         : null;
     // 资产清理默认不常驻：需要验证「删除后对象真的消失」时显式打开。
@@ -537,13 +846,21 @@ async function provision() {
     let nextReady = false;
     let workerReady = false;
     controlledWorker?.on('message', message => {
-        if (!stopping && message === 'controlled-image-ready') workerReady = true;
+        if (!stopping && (message === 'controlled-image-ready' || message === 'real-image-ready'
+            || message === 'real-video-ready')) workerReady = true;
+    });
+    trustedImageWorker?.on('message', message => {
+        if (!stopping && message === 'local-trusted-image-ready') workerReady = true;
     });
     const setProxyCapability = (req) => {
         delete req.headers['x-painttrack-controlled-image-ready'];
+        delete req.headers['x-painttrack-local-trusted-image-ready'];
         req.headers['x-painttrack-local-capability'] = secret;
         if (controlledImage && nextReady && workerReady && controlledWorker.connected && !stopping) {
             req.headers['x-painttrack-controlled-image-ready'] = secret;
+        }
+        if (trustedImage && nextReady && workerReady && trustedImageWorker.connected && !stopping) {
+            req.headers['x-painttrack-local-trusted-image-ready'] = secret;
         }
     };
     const server = http.createServer((req, res) => {
@@ -592,15 +909,16 @@ async function provision() {
 
     let checkingReady = false;
     const readyPoll = setInterval(async () => {
-        if (stopping || nextReady || checkingReady || (controlledImage && !workerReady)) return;
+        const gatedWorker = controlledImage ? controlledWorker : trustedImage ? trustedImageWorker : null;
+        if (stopping || nextReady || checkingReady || (gatedWorker && !workerReady)) return;
         checkingReady = true;
         try {
-            const readyPath = controlledImage ? '/api/health/database' : '/_next/static/development/_buildManifest.js';
+            const readyPath = gatedWorker ? '/api/health/database' : '/_next/static/development/_buildManifest.js';
             const response = await fetch(`http://127.0.0.1:${internalPort}${readyPath}`, {
-                headers: controlledImage ? { 'x-painttrack-local-capability': secret } : {}, signal: AbortSignal.timeout(1000),
+                headers: gatedWorker ? { 'x-painttrack-local-capability': secret } : {}, signal: AbortSignal.timeout(1000),
             });
-            const ready = controlledImage ? response.status === 200 && (await response.json()).database === 'ok' : response.status < 500;
-            if (ready && !stopping && (!controlledImage || controlledWorker.connected)) {
+            const ready = gatedWorker ? response.status === 200 && (await response.json()).database === 'ok' : response.status < 500;
+            if (ready && !stopping && (!gatedWorker || gatedWorker.connected)) {
                 nextReady = true;
                 clearInterval(readyPoll);
                 clearTimeout(startupDeadline);
@@ -612,12 +930,26 @@ async function provision() {
                 if (cleanupProcess) console.log('LOCAL_ASSET_CLEANUP_ENABLED (deleted assets are purged by a separate role)');
                 if (settlementProcess) console.log('LOCAL_SETTLEMENT_ENABLED (ledger host runs independently from Worker)');
                 console.log(`LOCAL_REGISTRATION_READY ${origin}/register`);
-                if (controlledImage) console.log(`CONTROLLED_IMAGE_READY ${origin}/login (fixture email: ${controlledImage.fixtureEmail})`);
+                if (trustedImage) console.log(`LOCAL_TRUSTED_IMAGE_READY ${origin}/login model=local-trusted-image task=image.generate quality=1k result=synthetic`);
+                if (controlledImage) {
+                    // operation 必须出现在终端：它决定提交白名单、目录声明与 Worker 领取三处，
+                    // 而「看起来起来了」和「真的跑图生图」在日志里的差别只有这一行。
+                    console.log(`CONTROLLED_IMAGE_READY ${origin}/login (fixture email: ${controlledImage.fixtureEmail}, operation: ${controlledImage.taskType})`);
+                    if (controlledImage.real) {
+                        console.log(`REAL_TRIAL_ACTIVE model=${controlledImage.profile.logicalModelId} permit=${process.env.PAINTTRACK_TRIAL_PERMIT_ID} limits=${process.env.PAINTTRACK_TRIAL_SUBMISSIONS}/${process.env.PAINTTRACK_TRIAL_QUERIES}/${process.env.PAINTTRACK_TRIAL_DOWNLOADS}`);
+                    }
+                    if (controlledImage.realVideo) {
+                        // 视频轮次的许可形状是"N 查询 / 0 下载"：结果走需鉴权的 content 端点，计 query。
+                        console.log(`REAL_VIDEO_TRIAL_ACTIVE model=${controlledImage.profile.logicalModelId} durationMs=${controlledImage.profile.durationMs} fps=${controlledImage.profile.fps} resolution=${controlledImage.profile.resolution} aspectRatio=${controlledImage.profile.aspectRatio} permit=${process.env.PAINTTRACK_TRIAL_PERMIT_ID} limits=${process.env.PAINTTRACK_TRIAL_SUBMISSIONS}/${process.env.PAINTTRACK_TRIAL_QUERIES}/${process.env.PAINTTRACK_TRIAL_DOWNLOADS}`);
+                    }
+                }
             }
         } catch { /* Next 尚未就绪。 */ }
         finally { checkingReady = false; }
     }, 500);
-    const startupDeadline = controlledImage ? setTimeout(() => failControlledImage('CONTROLLED_IMAGE_STARTUP_TIMEOUT'), 120000) : null;
+    const startupDeadline = controlledImage
+        ? setTimeout(() => failControlledImage('CONTROLLED_IMAGE_STARTUP_TIMEOUT'), 120000)
+        : trustedImage ? setTimeout(() => failControlledImage('LOCAL_TRUSTED_IMAGE_STARTUP_TIMEOUT'), 120000) : null;
     const upgradedSockets = new Set();
     server.on('upgrade', (_req, socket) => {
         upgradedSockets.add(socket);
@@ -625,9 +957,18 @@ async function provision() {
     });
     const stopChildren = (signal) => {
         if (controlledWorker && controlledWorker.exitCode === null && controlledWorker.signalCode === null) {
-            if (controlledWorker.connected) controlledWorker.send('controlled-image-stop', () => {});
+            if (controlledWorker.connected) {
+                const stopMessage = controlledImage.realVideo ? 'real-video-stop'
+                    : controlledImage.real ? 'real-image-stop' : 'controlled-image-stop';
+                controlledWorker.send(stopMessage, () => {});
+            }
             const deadline = setTimeout(() => controlledWorker.kill('SIGKILL'), 8000);
             controlledWorker.once('exit', () => clearTimeout(deadline));
+        }
+        if (trustedImageWorker && trustedImageWorker.exitCode === null && trustedImageWorker.signalCode === null) {
+            if (trustedImageWorker.connected) trustedImageWorker.send('local-trusted-image-stop', () => {});
+            const deadline = setTimeout(() => trustedImageWorker.kill('SIGKILL'), 8000);
+            trustedImageWorker.once('exit', () => clearTimeout(deadline));
         }
         if (nextProcess.exitCode === null && nextProcess.signalCode === null) nextProcess.kill(signal);
         if (workerProcess && workerProcess.exitCode === null && workerProcess.signalCode === null) workerProcess.kill(signal);
@@ -646,8 +987,17 @@ async function provision() {
         controlledWorker.once('exit', () => failControlledImage('CONTROLLED_IMAGE_WORKER_EXITED'));
         nextProcess.once('error', () => failControlledImage('CONTROLLED_IMAGE_NEXT_FAILED'));
     }
+    if (trustedImageWorker) {
+        trustedImageWorker.once('error', () => failControlledImage('LOCAL_TRUSTED_IMAGE_WORKER_FAILED'));
+        trustedImageWorker.once('disconnect', () => failControlledImage('LOCAL_TRUSTED_IMAGE_WORKER_DISCONNECTED'));
+        trustedImageWorker.once('exit', () => failControlledImage('LOCAL_TRUSTED_IMAGE_WORKER_EXITED'));
+        nextProcess.once('error', () => failControlledImage('LOCAL_TRUSTED_IMAGE_NEXT_FAILED'));
+    }
     nextProcess.once('exit', (code) => {
-        if (controlledImage) { failControlledImage('CONTROLLED_IMAGE_NEXT_EXITED'); return; }
+        if (controlledImage || trustedImage) {
+            failControlledImage(trustedImage ? 'LOCAL_TRUSTED_IMAGE_NEXT_EXITED' : 'CONTROLLED_IMAGE_NEXT_EXITED');
+            return;
+        }
         clearInterval(fixtureTimer);
         clearInterval(readyPoll);
         if (!stopping) {
@@ -709,10 +1059,15 @@ async function provision() {
 }
 
 if (require.main === module) {
-    provision().catch(() => {
-        console.error('Local development startup failed. No credentials printed; created resources are retained.');
+    provision().catch((error) => {
+        // 失败必须可诊断：不打印 error 对象/堆栈（可能带连接串），只打印错误码与
+        // 脱敏后的 message。凭据值永远不会出现在这里。
+        const code = (error && (error.code || error.name)) || 'UNKNOWN';
+        const message = String((error && error.message) || '').replace(/postgres:\/\/\S+/gi, 'postgres://<redacted>');
+        console.error('Local development startup failed.', code, message);
+        console.error('No credentials printed; created resources are retained.');
         process.exitCode = 1;
     });
 }
 
-module.exports = { DEFAULT_LOCAL_DATABASE, assertNoNextEnvironmentFiles, copySystemEnvironment, createCleanupEnvironment, createLocalSecrets, createNextEnvironment, createSettlementEnvironment, createWorkerEnvironment, databaseUrlForTarget, localAdminUrl, localAssetStorageRoot, localDatabasePlan, localExecutionOptions, controlledImageLaunch, localRoleUrl, localRolesFromOwner, prepareLocalMockRouting, validRequest };
+module.exports = { DEFAULT_LOCAL_DATABASE, assertChargedAcceptanceSettled, assertChargedAcceptanceTarget, assertIsolatedImageTargetAvailable, assertNoNextEnvironmentFiles, assertLedgerLaunchCombination, chargedAcceptanceDatabase, controlledImageEnvironment, copySystemEnvironment, createCleanupEnvironment, createLocalSecrets, createNextEnvironment, createSettlementEnvironment, createWorkerEnvironment, createTrustedImageWorkerEnvironment, databaseUrlForTarget, localAdminUrl, localAssetStorageRoot, localDatabasePlan, localExecutionOptions, controlledImageLaunch, localRoleUrl, localRolesFromOwner, prepareLocalMockRouting, validRequest };

@@ -18,10 +18,11 @@
     "ai-influencer": "AI 网红工作室"
   },
   "categories": {
+    "create": "创建",
     "images": "图像",
     "video": "视频",
     "audio": "音频",
-    "agents-automation": "智能体与自动化"
+    "agents-automation": "自动化"
   },
   "shell": {
     "brand": "PaintTrack",
@@ -31,12 +32,20 @@
     "toggleNavMenu": "切换导航菜单",
     "studioNavigation": "工作室导航",
     "toolsSuffix": "工具",
-    "settings": "设置",
+    "language": "语言",
     "dropHere": "将媒体文件拖放到此处",
     "dropHereHint": "图片、视频或音频文件",
     "vadooPromo": "无限制 AI 图像与视频 → 自动发布为 YouTube Shorts 和 TikTok，赚取收益 ↗",
     "dismiss": "关闭",
-    "tasks": "任务"
+    "tasks": "任务",
+    "searchTools": "搜索或跳转到工具（Ctrl K）",
+    "searchPlaceholder": "搜索工具…",
+    "noSearchResults": "没有匹配的工具",
+    "searchFooter": "↑↓ 选择 · ↵ 打开 · Esc 关闭",
+    "balanceLabel": "余额",
+    "creditUnit": "积分",
+    "taskUnit": "个任务",
+    "accountCenterLink": "查看额度与任务"
   },
   "account": {
     "menuLabel": "账户菜单",
@@ -45,13 +54,6 @@
     "signOut": "安全登出",
     "signingOut": "正在登出…",
     "signOutError": "登出未完成，请重试。"
-  },
-  "settingsModal": {
-    "title": "设置",
-    "subtitle": "管理您的 AI 工作室偏好设置和身份验证。",
-    "activeApiKey": "当前 API 密钥",
-    "changeKey": "更换密钥",
-    "close": "关闭"
   },
   "notifications": {
     "generating": "正在生成",

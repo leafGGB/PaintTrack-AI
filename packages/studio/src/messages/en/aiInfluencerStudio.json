@@ -1,7 +1,9 @@
 {
   "builder": {
     "title": "Builder",
-    "reset": "Reset"
+    "reset": "Reset",
+    "customize": "Customize",
+    "collapse": "Done"
   },
   "categoryTabs": {
     "face": "Face",

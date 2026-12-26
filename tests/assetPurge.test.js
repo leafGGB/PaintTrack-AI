@@ -15,7 +15,8 @@ const NOW = new Date('2026-11-13T12:00:00.000Z');
  */
 function fakeDatabase(seed = []) {
     const rows = seed.map((row) => ({
-        status: 'deleted', purged_at: null, purge_attempts: 0, thumbnail_storage_key: null, ...row,
+        status: 'deleted', purged_at: null, purge_attempts: 0, thumbnail_storage_key: null,
+        active_task_refs: 0, ...row,
     }));
     const calls = [];
     return {
@@ -24,27 +25,32 @@ function fakeDatabase(seed = []) {
         async query(text, values = []) {
             calls.push({ text, values });
             if (text.startsWith('WITH claimed AS')) {
-                const [cutoff, maxAttempts, limit] = values;
+                const [cutoff, maxAttempts, limit, _expiredOnly, immediate] = values;
                 const claimed = rows
                     .filter((row) => row.status === 'deleted' && row.purged_at === null
-                        && new Date(row.deleted_at) <= new Date(cutoff) && row.purge_attempts < maxAttempts)
+                        && row.active_task_refs === 0
+                        && (immediate || new Date(row.deleted_at) <= new Date(cutoff))
+                        && row.purge_attempts < maxAttempts)
                     .sort((a, b) => new Date(a.deleted_at) - new Date(b.deleted_at))
                     .slice(0, limit);
                 for (const row of claimed) row.purge_attempts += 1;
                 return { rowCount: claimed.length, rows: claimed.map((row) => ({ ...row })) };
             }
             if (text.startsWith('SELECT id, owner_id')) {
-                const [cutoff, maxAttempts, limit] = values;
+                const [cutoff, maxAttempts, limit, _expiredOnly, immediate] = values;
                 const selected = rows
                     .filter((row) => row.status === 'deleted' && row.purged_at === null
-                        && new Date(row.deleted_at) <= new Date(cutoff) && row.purge_attempts < maxAttempts)
+                        && row.active_task_refs === 0
+                        && (immediate || new Date(row.deleted_at) <= new Date(cutoff))
+                        && row.purge_attempts < maxAttempts)
                     .sort((a, b) => new Date(a.deleted_at) - new Date(b.deleted_at))
                     .slice(0, limit);
                 return { rowCount: selected.length, rows: selected.map((row) => ({ ...row })) };
             }
             if (text.startsWith('SELECT count(*)::int AS pending')) {
                 const [maxAttempts] = values;
-                const live = rows.filter((row) => row.status === 'deleted' && row.purged_at === null);
+                const live = rows.filter((row) => row.status === 'deleted' && row.purged_at === null
+                    && row.active_task_refs === 0);
                 return {
                     rowCount: 1,
                     rows: [{
@@ -132,6 +138,26 @@ test('保留期未到不清理，超过保留期才认领', async () => {
     assert.equal(await store.hasObject({ key: fresh.storage_key }), true);
     assert.equal(await store.hasObject({ key: old.storage_key }), false);
     assert.equal(summary.pending, 1);
+});
+
+test('零保留期立即回收不受应用与数据库时钟的微小偏差影响', async () => {
+    const ownerId = randomUUID();
+    const asset = deletedAsset(ownerId, {
+        deleted_at: new Date(NOW.getTime() + 1000),
+        expires_at: new Date(NOW.getTime() - 1000),
+    });
+    const database = fakeDatabase([asset]);
+    const store = new MemoryObjectStore();
+    await store.putObject({ key: asset.storage_key, body: Buffer.from('expired'), acl: 'private' });
+
+    const summary = await purgeDeletedAssets({
+        pool: database, objectStore: store, retentionMs: 0, expiredOnly: true, now: () => NOW,
+    });
+
+    assert.equal(summary.claimed, 1);
+    assert.deepEqual(summary.purged.map((row) => row.id), [asset.id]);
+    assert.match(database.calls[0].text, /\$5::boolean IS TRUE OR deleted_at <= \$1::timestamptz/);
+    assert.equal(database.calls[0].values[4], true);
 });
 
 test('存储删除失败：记录错误码、保留 purged_at，下一次重试可成功', async () => {
@@ -271,4 +297,31 @@ test('非法参数一律拒绝，不做部分执行', async () => {
 
 test('默认保留期为 24 小时', () => {
     assert.equal(DEFAULT_RETENTION_MS, 24 * HOUR);
+});
+
+test('仍有活跃输入引用的素材不参与物理清理（触发器拦不住已落库的 deleted 行）', async () => {
+    const ownerId = randomUUID();
+    const referenced = deletedAsset(ownerId, { active_task_refs: 1 });
+    const free = deletedAsset(ownerId);
+    const database = fakeDatabase([referenced, free]);
+    const store = new MemoryObjectStore();
+    await store.putObject({ key: referenced.storage_key, body: Buffer.from('main'), acl: 'private' });
+    await store.putObject({ key: free.storage_key, body: Buffer.from('main'), acl: 'private' });
+
+    const summary = await purgeDeletedAssets({ pool: database, objectStore: store, now: () => NOW });
+
+    assert.equal(summary.claimed, 1);
+    assert.deepEqual(summary.purged.map((row) => row.id), [free.id]);
+    // 被引用的对象必须还在：对象一旦删除就无法恢复。
+    assert.equal(await store.hasObject({ key: referenced.storage_key }), true);
+    assert.equal(await store.hasObject({ key: free.storage_key }), false);
+    // 假库会把种子复制成内部行，因此要按 id 回查内部状态，不能看种子对象本身。
+    assert.equal(database.rows.find((row) => row.id === referenced.id).purged_at, null);
+    // pending 统计的是「可清理」的积压；被引用挡住的行不算积压，否则它会永远悬在那里，
+    // 让清理健康度长期报红却无法处理。这种行是触发器上线前遗留的异常，靠数据核对发现。
+    assert.equal(summary.pending, 0);
+
+    // 认领与计数都必须带同一条排除条件，否则「待清理」会虚高成永远清不完。
+    const guarded = database.calls.filter((call) => /NOT EXISTS \(\s*SELECT 1 FROM task_input_assets/.test(call.text));
+    assert.equal(guarded.length, 2);
 });

@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { purgeDeletedAssets } = require('../../lib/server/assetPurge');
+const { expireAssets } = require('../../lib/server/assetExpiry');
 const { reclaimAbandonedAssets } = require('../../lib/server/orphanReclaim');
 const { createFileObjectStore } = require('../../lib/server/storage/fileObjectStore');
 
@@ -16,6 +17,73 @@ async function exists(target) {
  * 清理角色权限刚好够用 → 软删除行被认领 → 对象真的从磁盘消失 → 重跑幂等。
  * 这条用例的价值在权限：单测用的是替身数据库，证明不了「cleanup 角色读不到用户/任务表」。
  */
+async function checkAssetExpiry(cleanupPool, record, { owner } = {}) {
+    assert.ok(owner && typeof owner.query === 'function', 'owner client is required');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'painttrack-expiry-'));
+    try {
+        record('资产到期验收：临时对象目录已准备', 'passed');
+        const ownerId = randomUUID();
+        const expiredId = randomUUID();
+        const futureId = randomUUID();
+        const referencedId = randomUUID();
+        const taskId = randomUUID();
+        const keys = new Map([
+            [expiredId, `users/${ownerId}/assets/${expiredId}`],
+            [futureId, `users/${ownerId}/assets/${futureId}`],
+            [referencedId, `users/${ownerId}/assets/${referencedId}`],
+        ]);
+        const store = createFileObjectStore({ rootDirectory: root });
+        for (const [assetId, storageKey] of keys) {
+            await store.putObject({ key: storageKey, body: Buffer.from(`bytes-${assetId}`), acl: 'private' });
+        }
+        await owner.query(
+            `INSERT INTO assets(id,owner_id,media_type,mime_type,size_bytes,storage_key,status,expires_at)
+             VALUES
+                ($1::uuid,$4::uuid,'image','image/png',10,$5,'ready',clock_timestamp()-interval '1 hour'),
+                ($2::uuid,$4::uuid,'image','image/png',10,$6,'ready',clock_timestamp()+interval '1 hour'),
+                ($3::uuid,$4::uuid,'image','image/png',10,$7,'ready',clock_timestamp()-interval '1 hour')`,
+            [expiredId, futureId, referencedId, ownerId, keys.get(expiredId), keys.get(futureId), keys.get(referencedId)],
+        );
+        record('资产到期验收：已写入过期、未到期及活跃引用合成资产', 'passed');
+        await owner.query(
+            `INSERT INTO generation_tasks(id,owner_id,idempotency_key,request_fingerprint,task_type,payload)
+             VALUES($1::uuid,$2::uuid,$3,$4,'video.generate_from_image','{}'::jsonb)`,
+            [taskId, ownerId, `accept-expiry-${taskId}`, 'd'.repeat(64)],
+        );
+        await owner.query(
+            `INSERT INTO task_input_assets(task_id,owner_id,asset_id,input_role)
+             VALUES($1::uuid,$2::uuid,$3::uuid,'source_image')`,
+            [taskId, ownerId, referencedId],
+        );
+
+        const expired = await expireAssets({ pool: cleanupPool, batchSize: 10 });
+        assert.deepEqual(expired.expired, [expiredId]);
+        assert.equal((await owner.query('SELECT status FROM assets WHERE id=$1::uuid', [expiredId])).rows[0].status, 'deleted');
+        assert.equal((await owner.query('SELECT status FROM assets WHERE id=$1::uuid', [futureId])).rows[0].status, 'ready');
+        assert.equal((await owner.query('SELECT status FROM assets WHERE id=$1::uuid', [referencedId])).rows[0].status, 'ready');
+        record('真实PG到期软删：仅过期且无活跃引用的资产被处理', 'passed');
+
+        const purged = await purgeDeletedAssets({
+            pool: cleanupPool, objectStore: store, retentionMs: 0, batchSize: 10, expiredOnly: true,
+        });
+        assert.equal(purged.claimed, 1);
+        assert.deepEqual(purged.purged.map((item) => item.id), [expiredId]);
+        assert.equal(purged.failed.length, 0);
+        assert.equal(await exists(path.join(root, keys.get(expiredId))), false);
+        assert.equal(await exists(path.join(root, keys.get(futureId))), true);
+        assert.equal(await exists(path.join(root, keys.get(referencedId))), true);
+        const expiredRow = (await owner.query(
+            'SELECT status,purged_at,expires_at FROM assets WHERE id=$1::uuid', [expiredId],
+        )).rows[0];
+        assert.equal(expiredRow.status, 'deleted');
+        assert.ok(expiredRow.purged_at instanceof Date);
+        assert.ok(expiredRow.expires_at instanceof Date);
+        record('真实PG过期回收：过期对象立即删除，未到期和仍被引用对象保留', 'passed');
+    } finally {
+        await fs.rm(root, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
 async function checkAssetPurge(cleanupPool, record, { owner } = {}) {
     assert.ok(owner && typeof owner.query === 'function', 'owner client is required');
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'painttrack-purge-'));
@@ -145,4 +213,4 @@ async function checkAssetPurge(cleanupPool, record, { owner } = {}) {
     }
 }
 
-module.exports = { checkAssetPurge };
+module.exports = { checkAssetExpiry, checkAssetPurge };

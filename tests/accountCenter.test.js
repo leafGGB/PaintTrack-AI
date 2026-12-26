@@ -52,9 +52,11 @@ test('account center routes expose identity and explicit non-billing states in b
   const account = read('components/AccountCenter.js');
   const page = read('app/account/page.js');
   const zhPage = read('app/zh/account/page.js');
+  const enPage = read('app/en/account/page.js');
   const shell = read('components/StandaloneShell.js');
   assert.match(page, /<AccountCenter\s*\/>/);
   assert.match(zhPage, /<AccountCenter locale="zh"\s*\/>/);
+  assert.match(enPage, /<AccountCenter locale="en"\s*\/>/);
   for (const field of ['user.email', 'user.id', 'user.role', 'user.emailVerified', 'user.createdAt']) assert.ok(account.includes(field));
   assert.match(account, /Loading live credit data/);
   assert.match(account, /额度与账单/);
@@ -80,7 +82,7 @@ test('account center routes expose identity and explicit non-billing states in b
   assert.doesNotMatch(account, /href=.*taskId|href=.*event\.task/);
   assert.match(account, /backToStudio: 'Back to studio'/);
   assert.match(account, /backToStudio: '返回工作室'/);
-  assert.ok(account.includes("href={isZh ? '/zh/studio' : '/studio'}"));
+  assert.ok(account.includes("href={isZh ? '/studio' : '/en/studio'}"));
   assert.match(account, /正在读取真实额度/);
   assert.match(account, /fetch\('\/api\/auth\/logout'/);
   assert.match(account, /fetch\('\/api\/auth\/me'/);
@@ -95,7 +97,7 @@ test('account center routes expose identity and explicit non-billing states in b
   assert.match(account, /mfaRequest\('recovery\/issue', \{ code: managementCode \}\)/);
   assert.match(account, /mfaRequest\('factor\/revoke', \{ code: managementCode \}\)/);
   assert.match(account, /setTimeout\(\(\) => window\.location\.replace\('\/login'\), 700\)/);
-  assert.match(shell, /const accountPath = locale === 'zh' \? '\/zh\/account' : '\/account'/);
+  assert.match(shell, /const accountPath = locale === 'zh' \? '\/account' : '\/en\/account'/);
   assert.match(shell, /copy\.account\.openCenter/);
   assert.match(shell, /copy\.account\.signOut/);
   assert.doesNotMatch(shell, /balance !== null|\$\{balance\}|\$\{balance[}]|\? '\-\-\-'/);

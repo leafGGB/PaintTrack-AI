@@ -24,7 +24,7 @@ function safeNextPath(requested, origin = 'http://127.0.0.1:3000') {
 
 test('home routes send users to login with the appropriate Studio destination', () => {
     assert.match(homePage, /redirect\('\/login\?next=%2Fstudio'\)/);
-    assert.match(zhHomePage, /redirect\('\/login\?next=%2Fzh%2Fstudio'\)/);
+    assert.match(zhHomePage, /redirect\('\/login\?next=%2Fstudio'\)/);
 });
 
 test('login next-path policy accepts only same-origin application paths', () => {
@@ -46,12 +46,12 @@ test('actual login redirect functions preserve deep admin destinations through M
         location: { origin: 'http://127.0.0.1:3000', pathname: '/login', search: '' },
     };
     const redirects = new Function('window', `${loginPage.slice(start, end)}; return { getSafeNextPath, getPostLoginPath };`)(window);
-    for (const destination of ['/admin/users', '/zh/admin/users?email=operator%40example.test#detail', '/admin/models']) {
+    for (const destination of ['/admin/users', '/zh/admin/users?email=operator%40example.test#detail', '/admin/models', '/en/studio/video']) {
         window.location.search = `?next=${encodeURIComponent(destination)}`;
         assert.equal(redirects.getSafeNextPath(), destination);
         assert.equal(redirects.getPostLoginPath({ role: 'admin', authLevel: 'mfa' }), destination);
         const stepUp = new URL(redirects.getPostLoginPath({ role: 'admin', authLevel: 'password' }), window.location.origin);
-        assert.ok(['/account', '/zh/account'].includes(stepUp.pathname));
+        assert.equal(stepUp.pathname, destination.startsWith('/en/') ? '/en/account' : '/account');
         assert.equal(stepUp.searchParams.get('next'), destination);
     }
 });
@@ -80,10 +80,13 @@ test('provider-unavailable no longer replaces the Studio workspace', () => {
     assert.match(shell, /Provider 是否可用只影响生成调用/);
 });
 
-test('Studio header keeps account and settings actions without the Tasks panel', () => {
+test('Studio header keeps account and locale selection without the Tasks panel', () => {
     assert.doesNotMatch(shell, /TaskCenter/);
     assert.match(shell, /aria-label=\{copy\.account\.menuLabel\}/);
-    assert.match(shell, /onClick=\{\(\) => setShowSettings\(true\)\}/);
+    assert.match(shell, /data-testid="language-selector"/);
+    assert.match(shell, /option value="zh">中文<\/option>/);
+    assert.match(shell, /option value="en">English<\/option>/);
+    assert.doesNotMatch(shell, /Settings Modal|showSettings|copy\.settingsModal/);
 });
 
 test('account menu closes on outside pointer and Escape', () => {

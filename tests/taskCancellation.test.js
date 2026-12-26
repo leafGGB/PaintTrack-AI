@@ -11,6 +11,7 @@ function row(overrides = {}) {
         id: TASK_ID,
         task_type: 'image.generate',
         status: 'queued',
+        attempts: 0,
         created_at: new Date('2026-11-09T02:00:00Z'),
         updated_at: new Date('2026-11-09T02:00:00Z'),
         completed_at: null,
@@ -47,10 +48,10 @@ const service = (results) => {
     return { pool, cancel: createTaskCancellationService({ pool }).cancel };
 };
 
-test('queued 任务直接取消，并同时记录取消时间与完成时间', async () => {
+test('尚未领取的首次 queued 任务直接取消并释放额度', async () => {
     const { pool, cancel } = service([
-        { rowCount: 1, rows: [row()] },
-        { rowCount: 1, rows: [row({ status: 'cancelled' })] },
+        { rowCount: 1, rows: [row({ attempts: 0 })] },
+        { rowCount: 1, rows: [row({ status: 'cancelled', attempts: 0 })] },
     ]);
     const result = await cancel({ ownerId: OWNER, taskId: TASK_ID });
     assert.equal(result.outcome, 'cancelled');
@@ -61,9 +62,24 @@ test('queued 任务直接取消，并同时记录取消时间与完成时间', a
     assert.match(update.text, /status = \$1/);
     assert.match(update.text, /completed_at = now\(\)/);
     assert.match(update.text, /COALESCE\(cancel_requested_at, now\(\)\)/);
+    assert.match(update.text, /attempts = 0/);
     assert.equal(update.values[0], 'cancelled');
     assert.equal(update.values[3], 'queued');
     assert.ok(pool.calls.some((call) => call.text === 'COMMIT'));
+});
+
+test('重新排队的任务只登记取消意图并保留 queued 状态', async () => {
+    const { pool, cancel } = service([
+        { rowCount: 1, rows: [row({ status: 'queued', attempts: 1, cancel_requested_at: null })] },
+        { rowCount: 1, rows: [row({ status: 'queued', attempts: 1, cancel_requested_at: new Date() })] },
+    ]);
+    const result = await cancel({ ownerId: OWNER, taskId: TASK_ID });
+    assert.equal(result.outcome, 'requested');
+    assert.equal(result.task.status, 'queued');
+    const update = pool.calls.find((call) => /^UPDATE/.test(call.text));
+    assert.doesNotMatch(update.text, /SET\s+status/);
+    assert.match(update.text, /status = ANY\(\$3::text\[\]\)/);
+    assert.deepEqual(update.values[2], ['queued', 'running']);
 });
 
 test('running 任务只登记取消意图，不直接改状态', async () => {

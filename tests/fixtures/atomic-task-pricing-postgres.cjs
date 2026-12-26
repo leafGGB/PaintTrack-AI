@@ -16,7 +16,7 @@ const catalogEntry = {
         id: 'atomic-binding', enabled: true, isPrimary: true, bindingVersion: 1,
         providerInstance: { id: 'atomic-provider', enabled: true, configVersion: 1, credentialVersion: 1, adapterType: 'synthetic' },
         providerModel: { id: 'atomic-upstream', enabled: true, validationState: 'verified', mediaType: 'image',
-            capabilities: { operations: ['image.generate'] }, upstreamModelName: 'atomic-upstream-model',
+            capabilities: { operations: ['image.generate'], qualityTiers: ['1k'] }, upstreamModelName: 'atomic-upstream-model',
             adapterVersion: '1', operationProfile: 'image.generate', requestMappingVersion: 1, responseMappingVersion: 1 },
     }],
 };
@@ -30,7 +30,7 @@ async function checkAtomicTaskPricing(admin, _owner, _pools, names, adminUrl, re
         resolutions: [{ resolutionKey: '1024x1024', enabled: true, unitPriceTenths: '7' }],
     };
     const request = { taskType: 'image.generate', payload: {
-        logicalModelId: modelId, prompt: '原子PG验收', aspectRatio: '1:1', size: '1024x1024', outputCount: 1,
+        logicalModelId: modelId, prompt: '原子PG验收', aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024', outputCount: 1,
     } };
     const backing = new Pool({ connectionString: adminUrl, max: 8, connectionTimeoutMillis: 3000 });
     // 业务入口只接受专用owner身份：BEGIN后立即SET LOCAL ROLE，不把管理员权限带进事务。

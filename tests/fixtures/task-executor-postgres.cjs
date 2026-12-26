@@ -83,7 +83,92 @@ async function checkTaskExecutor(pool, record, { webPool, owner }) {
         createdAssets.push({ id: archiveOutcome.result.assetId, key: archivedRow.rows[0].storage_key });
         record('Worker列级授权归档二进制结果并提交任务可预览描述符', 'passed');
 
-        // 1. 同步完成：调用记录与任务终态必须同时落库，结果只保存描述符。```
+        for (const scenario of ['cancel', 'task-lease', 'provider-lease']) {
+            const task = await createTask(webPool, { payload: { archiveProbe: scenario } });
+            created.push(task.id);
+            const claimed = await claim(pool, task);
+            const started = Promise.withResolvers();
+            const resume = Promise.withResolvers();
+            const pausedStore = {
+                async putObject(input) {
+                    await objectStore.putObject(input);
+                    started.resolve(input.key);
+                    await resume.promise;
+                },
+                deleteObject: (input) => objectStore.deleteObject(input),
+            };
+            const execute = createTaskProcessor({ pool, provider: binaryProvider, workerId: WORKER_ID,
+                assetArchive: createAssetArchive({ pool, objectStore: pausedStore }) });
+            const execution = execute(claimed, {});
+            // 如果执行器提前失败，立即报告原始错误，避免夹具一直等待暂停点。
+            const beforeArchive = execution.then(() => { throw new Error('执行器未进入归档暂停点'); });
+            let key;
+            try {
+                key = await Promise.race([started.promise, beforeArchive]);
+                createdAssets.push({ id: key.split('/').at(-1), key });
+                // 独立事务必须在归档恢复前完成。若归档持有任务行锁，锁超时会使本用例失败。
+                const heartbeatClient = await pool.connect();
+                try {
+                    await heartbeatClient.query('BEGIN');
+                    await heartbeatClient.query("SET LOCAL lock_timeout = '2s'");
+                    const heartbeat = await queue.heartbeatTask(heartbeatClient, {
+                        taskId: task.id, leaseToken: claimed.lease_token, leaseSeconds: 120,
+                    });
+                    assert.ok(heartbeat.lease_expires_at > claimed.lease_expires_at);
+                    if (scenario === 'task-lease') {
+                        await heartbeatClient.query("UPDATE generation_tasks SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1", [task.id]);
+                    } else if (scenario === 'provider-lease') {
+                        assert.equal((await heartbeatClient.query("UPDATE provider_calls SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE task_id = $1", [task.id])).rowCount, 1);
+                    }
+                    await heartbeatClient.query('COMMIT');
+                } finally {
+                    await heartbeatClient.query('ROLLBACK').catch(() => {});
+                    heartbeatClient.release();
+                }
+                if (scenario === 'cancel') {
+                    const webClient = await webPool.connect();
+                    try {
+                        await webClient.query('BEGIN');
+                        await webClient.query("SET LOCAL lock_timeout = '2s'");
+                        assert.equal((await webClient.query('UPDATE generation_tasks SET cancel_requested_at = now() WHERE id = $1', [task.id])).rowCount, 1);
+                        await webClient.query('COMMIT');
+                    } finally {
+                        await webClient.query('ROLLBACK').catch(() => {});
+                        webClient.release();
+                    }
+                }
+            } finally {
+                resume.resolve();
+                await execution.catch(() => {});
+            }
+            if (scenario === 'cancel') {
+                assert.equal((await execution).status, 'succeeded');
+            } else {
+                await assert.rejects(execution, { code: 'LEASE_LOST' });
+            }
+            const taskRow = await row(pool, 'generation_tasks', task.id);
+            assert.equal(taskRow.status, scenario === 'cancel' ? 'succeeded' : 'running');
+            const [call] = await calls(pool, task.id);
+            const expectedCallStatus = scenario === 'cancel' ? 'succeeded' : 'accepted';
+            assert.equal(call.status, expectedCallStatus);
+            if (scenario === 'cancel') {
+                assert.equal(taskRow.result.archive, 'ready');
+                assert.equal(taskRow.result.assetId, key.split('/').at(-1));
+                const archived = await row(owner, 'assets', taskRow.result.assetId);
+                assert.equal(archived.status, 'ready');
+                assert.equal(archived.storage_key, key);
+                const object = await objectStore.getObject({ key });
+                assert.ok(object);
+                assert.equal(object.body.compare(bytes), 0);
+            } else {
+                assert.equal(taskRow.result, null);
+                assert.equal(await row(owner, 'assets', key.split('/').at(-1)), undefined);
+                assert.equal(await objectStore.getObject({ key }), null);
+            }
+            record(`归档暂停期间心跳可写，恢复后正确收尾（${scenario}）`, 'passed');
+        }
+
+        // 1. 同步完成：调用记录与任务终态必须同时落库，结果只保存描述符。
         const syncTask = await createTask(webPool, { payload: { mock: { mode: 'sync' } } });
         created.push(syncTask.id);
         const syncClaim = await claim(pool, syncTask);
@@ -165,7 +250,7 @@ async function checkTaskExecutor(pool, record, { webPool, owner }) {
         assert.ok(retryRow.available_at > new Date());
         const [retryCall] = await calls(pool, retryTask.id);
         assert.equal(retryCall.status, 'failed');
-        assert.equal(retryCall.last_error_code, 'RATE_LIMITED');
+        assert.equal(retryCall.last_error_code, 'PROVIDER_SUBMIT_REJECTED_RATE_LIMITED');
         record('可重试失败：任务带退避回队列，调用记录终结为 failed', 'passed');
 
         // 5. 终态失败：供应商拒绝请求不消耗剩余重试预算。
@@ -189,8 +274,8 @@ async function checkTaskExecutor(pool, record, { webPool, owner }) {
         assert.equal(fatalRow.attempts, 1);
         record('终态失败：一次领取即 failed，不被剩余重试次数重新排队', 'passed');
 
-        // 6. 租约丢失：成功写入必须整体回滚，不能出现"调用成功但任务未完成"。
-        //    租约在供应商提交途中过期（而不是提交前），才能覆盖"调用已登记、任务尚未结算"的窗口。
+        // 6. 租约丢失：先持久化 Provider 任务号为 accepted，最终成功事务必须整体回滚。
+        //    租约在提交途中过期后，旧租约不得写入任务/调用成功；accepted 调用保留给后续恢复。
         const losingTask = await createTask(webPool, { payload: { mock: { mode: 'sync' } } });
         created.push(losingTask.id);
         const losingClaim = await claim(pool, losingTask);
@@ -216,9 +301,9 @@ async function checkTaskExecutor(pool, record, { webPool, owner }) {
         assert.equal(losingRow.status, 'running');
         assert.equal(losingRow.result, null);
         const [losingCall] = await calls(pool, losingTask.id);
-        assert.equal(losingCall.status, 'submitting');
+        assert.equal(losingCall.status, 'accepted');
         assert.ok(losingCall.worker_id);
-        record('租约丢失：调用成功与任务成功整体回滚，不留下半完成状态', 'passed');
+        record('租约丢失：最终成功事务整体回滚，accepted调用保留供后续恢复', 'passed');
 
         // 7. 已登记取消：执行器在提交前就停止，不产生任何供应商调用记录。
         const cancelTask = await createTask(webPool, { payload: { mock: { mode: 'sync' } } });

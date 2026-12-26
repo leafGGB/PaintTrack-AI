@@ -10,34 +10,34 @@ import {
 } from "react";
 
 const DEFAULT_POSITION_CLASS =
-  "absolute bottom-4 w-full max-w-[95%] lg:max-w-4xl z-30 animate-fade-in-up";
+  "relative self-stretch w-full px-2 pb-[env(safe-area-inset-bottom)] md:absolute md:inset-x-0 md:bottom-4 md:mx-auto md:w-[95%] md:max-w-4xl md:px-0 md:pb-0 z-30 animate-fade-in-up";
 
 const DEFAULT_PANEL_CLASS =
-  "w-full bg-gradient-to-b from-[#18181c]/90 via-[#0f0f12]/90 to-[#0c0c0e]/95 backdrop-blur-2xl rounded-[2rem] border border-white/[0.08] p-4 flex flex-col gap-3 shadow-[0_15px_50px_rgba(0,0,0,0.8)]";
+  "w-full bg-surface-2 rounded-[18px] border border-line-strong p-4 flex flex-col gap-3 shadow-[0_22px_60px_rgba(0,0,0,0.55)] transition-colors focus-within:border-primary/45";
 
 const DEFAULT_TEXTAREA_CLASS =
-  "w-full bg-transparent border-none text-white text-sm placeholder:text-white/20 focus:outline-none resize-none pt-1 leading-relaxed min-h-[40px] max-h-[150px] md:max-h-[250px] overflow-y-auto custom-scrollbar disabled:opacity-40";
+  "w-full bg-transparent border-none text-ink-1 text-sm placeholder:text-ink-3 focus:outline-none resize-none pt-1 leading-relaxed min-h-[40px] max-h-[150px] md:max-h-[250px] overflow-y-auto custom-scrollbar disabled:opacity-40";
 
 const DEFAULT_ACTION_CLASS =
-  "bg-[#22d3ee] text-black px-7 py-3 rounded-full font-bold text-sm hover:opacity-95 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2 w-full sm:w-auto shadow-lg shadow-[#22d3ee]/20 hover:shadow-[#22d3ee]/35 border border-[#22d3ee]/10 z-10 disabled:opacity-50 disabled:cursor-not-allowed";
+  "bg-primary text-cyan-ink px-6 py-2.5 rounded-full font-semibold text-sm hover:bg-cyan-hi active:opacity-90 transition-colors flex items-center justify-center gap-2 w-full sm:w-auto disabled:opacity-40 disabled:cursor-not-allowed";
 
 const CONTROL_LAYOUT_CLASS =
-  "h-[38px] flex items-center gap-2 rounded-md transition-all border group whitespace-nowrap shadow-inner focus:outline-none focus-visible:border-[#22d3ee]/45 focus-visible:ring-1 focus-visible:ring-[#22d3ee]/30";
+  "h-[38px] flex items-center gap-2 rounded-lg transition-colors border group whitespace-nowrap focus:outline-none focus-visible:border-primary/45 focus-visible:ring-1 focus-visible:ring-primary/30";
 
 const CONTROL_IDLE_CLASS =
-  "text-white bg-[#16161a]/60 hover:bg-[#202026]/80 border-white/[0.06]";
+  "text-ink-2 bg-surface-3/70 hover:bg-surface-3 hover:text-ink-1 border-line";
 
 const CONTROL_ACTIVE_CLASS =
-  "text-[#22d3ee] bg-[#22d3ee]/10 hover:bg-[#22d3ee]/15 border-[#22d3ee]/25";
+  "text-primary bg-primary/10 hover:bg-primary/15 border-primary/30";
 
 const MEDIA_CONTROL_LAYOUT_CLASS =
-  "w-10 h-10 shrink-0 rounded-full border transition-all flex items-center justify-center relative overflow-hidden group focus:outline-none focus-visible:border-[#22d3ee]/45 focus-visible:ring-1 focus-visible:ring-[#22d3ee]/30";
+  "w-10 h-10 shrink-0 rounded-full border transition-colors flex items-center justify-center relative overflow-hidden group focus:outline-none focus-visible:border-primary/45 focus-visible:ring-1 focus-visible:ring-primary/30";
 
 const DEFAULT_POPOVER_POSITION_CLASS =
   "absolute bottom-[calc(100%+12px)] left-0 z-50";
 
 const DEFAULT_POPOVER_CLASS =
-  "rounded-xl p-3.5 shadow-[0_10px_40px_rgba(0,0,0,0.8)] border border-white/[0.08] backdrop-blur-2xl min-w-[160px] max-h-[40vh] overflow-y-auto custom-scrollbar";
+  "rounded-xl p-3.5 border border-line-strong bg-surface-1 shadow-[0_16px_44px_rgba(0,0,0,0.6)] min-w-[160px] max-h-[40vh] overflow-y-auto custom-scrollbar";
 
 function joinClasses(...classes) {
   return classes.filter(Boolean).join(" ");
@@ -68,17 +68,17 @@ export function promptMediaButtonClassName({
   return joinClasses(
     MEDIA_CONTROL_LAYOUT_CLASS,
     active
-      ? "border-[#22d3ee]/60 bg-[#22d3ee]/5 hover:border-[#22d3ee]/70"
-      : "border-white/[0.03] bg-white/[0.03] hover:bg-white/[0.06] hover:border-[#22d3ee]/40",
+      ? "border-primary/60 bg-primary/5 hover:border-primary/70"
+      : "border-line bg-surface-3/60 hover:bg-surface-3 hover:border-primary/40",
     className,
   );
 }
 
 export const PROMPT_MEDIA_PREVIEW_CLASS =
-  "relative w-10 h-10 shrink-0 rounded-full border border-white/10 overflow-hidden shadow-md group";
+  "relative w-10 h-10 shrink-0 rounded-full border border-line overflow-hidden shadow-md group";
 
 export const PROMPT_CONTROL_LABEL_CLASS =
-  "text-xs font-semibold text-current opacity-70 group-hover:text-[#22d3ee] group-hover:opacity-100 transition-all";
+  "text-xs font-semibold text-current opacity-75 group-hover:text-primary group-hover:opacity-100 transition-colors";
 
 export function PromptChevronIcon({ className = "" }) {
   return (
@@ -179,6 +179,8 @@ export const PromptPopover = forwardRef(function PromptPopover(
     const position = () => {
       const popover = popoverRef.current;
       popover.style.translate = "";
+      popover.style.maxWidth = "";
+      popover.style.minWidth = "";
       popover.style.height = "";
       let left = 16;
       let right = window.innerWidth - 16;
@@ -195,6 +197,9 @@ export const PromptPopover = forwardRef(function PromptPopover(
         }
         if (clipsY) top = Math.max(top, bounds.top + 16);
       }
+      const availableWidth = Math.max(0, right - left);
+      popover.style.maxWidth = `${availableWidth}px`;
+      popover.style.minWidth = `${Math.min(160, availableWidth)}px`;
       const bounds = popover.getBoundingClientRect();
       const shift = Math.max(left - bounds.left, Math.min(0, right - bounds.right));
       popover.style.translate = `${shift}px 0`;
@@ -202,11 +207,16 @@ export const PromptPopover = forwardRef(function PromptPopover(
     };
     position();
     const popover = popoverRef.current;
+    const onAncestorScroll = (event) => {
+      if (event.target === document || event.target.contains?.(popover)) position();
+    };
     popover.addEventListener("toggle", position, true);
     window.addEventListener("resize", position);
+    window.addEventListener("scroll", onAncestorScroll, true);
     return () => {
       popover.removeEventListener("toggle", position, true);
       window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", onAncestorScroll, true);
     };
   }, [fitViewport, children]);
   return (
@@ -216,7 +226,7 @@ export const PromptPopover = forwardRef(function PromptPopover(
       className={joinClasses(
         positionClassName,
         DEFAULT_POPOVER_CLASS,
-        solid ? "bg-[#0c0c0f]" : "bg-[#0c0c0f]/95",
+        solid ? "bg-surface-1" : "bg-surface-1/95",
         className,
       )}
     >
@@ -229,7 +239,7 @@ export function PromptPopoverHeader({ children, className = "" }) {
   return (
     <div
       className={joinClasses(
-        "text-[11px] font-semibold text-white/30 uppercase tracking-wider pb-2 border-b border-white/[0.05] mb-2 px-1",
+        "text-[11px] font-semibold text-ink-3 uppercase tracking-wider pb-2 border-b border-line mb-2 px-1",
         className,
       )}
     >
@@ -262,8 +272,8 @@ export function PromptMenuItem({
       aria-checked={selected}
       role="menuitemradio"
       className={joinClasses(
-        "w-full min-h-10 flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left cursor-pointer transition-all group/menu-item",
-        "text-xs font-semibold text-white/70 hover:bg-[#22d3ee]/10 hover:text-[#22d3ee] focus:outline-none focus-visible:bg-[#22d3ee]/10 focus-visible:text-[#22d3ee]",
+        "w-full min-h-10 flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-left cursor-pointer transition-colors group/menu-item",
+        "text-xs font-semibold text-ink-2 hover:bg-primary/10 hover:text-primary focus:outline-none focus-visible:bg-primary/10 focus-visible:text-primary",
         className,
       )}
     >
@@ -273,8 +283,8 @@ export function PromptMenuItem({
           <span className={joinClasses(
             "block font-medium mt-0.5",
             wrapDescription
-              ? "text-[10px] leading-relaxed whitespace-normal text-white/55 group-hover/menu-item:text-white/70"
-              : "text-[9px] text-white/35 truncate group-hover/menu-item:text-white/50",
+              ? "text-[10px] leading-relaxed whitespace-normal text-ink-3 group-hover/menu-item:text-ink-2"
+              : "text-[9px] text-ink-3 truncate group-hover/menu-item:text-ink-2",
           )}>
             {description}
           </span>
@@ -286,9 +296,9 @@ export function PromptMenuItem({
           height="12"
           viewBox="0 0 24 24"
           fill="none"
-          stroke="#22d3ee"
+          stroke="currentColor"
           strokeWidth="4.5"
-          className="flex-shrink-0"
+          className="flex-shrink-0 text-primary"
           aria-hidden="true"
         >
           <polyline points="20 6 9 17 4 12" />
@@ -302,7 +312,7 @@ export function PromptSegmentedControl({ children, className = "" }) {
   return (
     <div
       className={joinClasses(
-        "inline-flex items-center gap-1 bg-white/[0.03] border border-white/[0.05] rounded-full p-0.5",
+        "inline-flex items-center gap-1 bg-surface-3 border border-line rounded-full p-0.5",
         className,
       )}
     >
@@ -324,11 +334,11 @@ export function PromptSegmentOption({
       type={type}
       aria-pressed={selected}
       className={joinClasses(
-        "min-h-7 px-3 py-1 rounded-full text-xs font-semibold transition-all flex items-center justify-center gap-1.5",
-        "focus:outline-none focus-visible:ring-1 focus-visible:ring-[#22d3ee]/40",
+        "min-h-7 px-3 py-1 rounded-full text-xs font-semibold transition-colors flex items-center justify-center gap-1.5",
+        "focus:outline-none focus-visible:ring-1 focus-visible:ring-primary/40",
         selected
-          ? "bg-[#22d3ee] text-black shadow-md shadow-[#22d3ee]/20"
-          : "text-white/40 hover:text-white/70",
+          ? "bg-primary text-cyan-ink"
+          : "text-ink-3 hover:text-ink-1",
         className,
       )}
     >
@@ -361,6 +371,7 @@ export const PromptTextarea = forwardRef(function PromptTextarea(
     className = "",
     maxHeightMobile = 150,
     maxHeightDesktop = 250,
+    compact = false,
     rows = 1,
     ...props
   },
@@ -374,12 +385,16 @@ export const PromptTextarea = forwardRef(function PromptTextarea(
     (element = internalRef.current) => {
       if (!element) return;
 
+      if (compact && !element.value) {
+        element.style.height = "";
+        return;
+      }
       element.style.height = "auto";
       const maxHeight =
         window.innerWidth < 768 ? maxHeightMobile : maxHeightDesktop;
       element.style.height = `${Math.min(element.scrollHeight, maxHeight)}px`;
     },
-    [maxHeightDesktop, maxHeightMobile],
+    [compact, maxHeightDesktop, maxHeightMobile],
   );
 
   useEffect(() => {
@@ -413,7 +428,7 @@ export function PromptFooter({ children, className = "" }) {
   return (
     <div
       className={joinClasses(
-        "flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 pt-3 border-t border-white/[0.03] relative",
+        "flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 pt-3 border-t border-line relative",
         className,
       )}
     >

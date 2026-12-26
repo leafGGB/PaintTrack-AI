@@ -3,8 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { createTrustedQuoteService, preparePricingVersion, PricingError } = require('../lib/server/tasks/pricingQuote');
+const { createTrustedQuoteService, createTrustedImagePriceReader, preparePricingVersion, PricingError } = require('../lib/server/tasks/pricingQuote');
 const { stableStringify, validateCreateTaskRequest } = require('../lib/server/tasks/taskSubmission');
+const { sizeForPreset } = require('../lib/server/tasks/imagePayload');
 
 // 全部金额和档位均为显式合成夹具，不是产品默认价。
 const sample = (epochMicroseconds = '2000000') => ({ source: 'postgresql.clock_timestamp', epochMicroseconds });
@@ -30,7 +31,7 @@ function version(config = imageConfig(), changes = {}) {
 }
 function imageRequest(changes = {}) {
     return { taskType: 'image.generate', payload: { logicalModelId: 'image-test', prompt: '合成测试',
-        aspectRatio: '1:1', size: '1024x1024', outputCount: 1, ...changes } };
+        aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024', outputCount: 1, ...changes } };
 }
 function videoRequest(changes = {}) {
     return { taskType: 'video.generate', payload: { logicalModelId: 'video-test', prompt: '合成测试',
@@ -75,6 +76,111 @@ test('图片按显式单价生成可复算快照，金额为JSON字符串且包�
     assert.equal(result.configHash, createHash('sha256').update(stableStringify(result.pricingConfig)).digest('hex'));
 });
 
+const imagePriceContext = (changes = {}) => ({ modelId: 'image-test', modelVersion: 1,
+    taskType: 'image.generate', databaseTime: sample(), ...changes });
+const imagePriceParams = { aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024', outputCount: 1 };
+
+function fixedImageConfig(unitPriceTenths = '2', changes = {}) {
+    const { resolutions, quantityMode, ...common } = imageConfig();
+    return { ...common, templateType: 'image_unit_quantity', maxOutputCount: 1, unitPriceTenths, ...changes };
+}
+
+test('只读标价返回固定单价或按分辨率，不暴露配置、哈希和时间轴', () => {
+    const common = { modelId: 'image-test', modelVersion: 1, taskType: 'image.generate',
+        pricingVersion: 'test-v1', currencyUnit: 'credit_tenths' };
+    const service = configs => createTrustedImagePriceReader({ versions: configs.map(config => version(config)) });
+    assert.deepEqual(service([fixedImageConfig()]).summarizeImagePrice(imagePriceContext()),
+        { ...common, kind: 'per_image', unitCreditTenths: '2' });
+    assert.deepEqual(service([imageConfig()]).summarizeImagePrice(imagePriceContext()),
+        { ...common, kind: 'by_resolution' });
+    assert.deepEqual(service([fixedImageConfig('0')]).summarizeImagePrice(imagePriceContext()),
+        { ...common, kind: 'per_image', unitCreditTenths: '0' });
+    const allDisabled = { ...imageConfig(), resolutions: [{ ...imageConfig().resolutions[0], enabled: false }] };
+    rejects(() => service([allDisabled]).summarizeImagePrice(imagePriceContext()), 'NO_ACTIVE_VERSION');
+});
+
+test('只读估价与可信提交报价金额一致，拒绝提示词、参考图和无效规格', () => {
+    for (const config of [imageConfig(), fixedImageConfig(), fixedImageConfig('0')]) {
+        const service = createTrustedImagePriceReader({ versions: [version(config)] });
+        const result = service.estimateImagePrice({ ...imagePriceContext(), parameters: imagePriceParams });
+        assert.equal(result.estimatedCreditTenths, quote(config).credit_tenths);
+        assert.deepEqual(Object.keys(result).sort(), ['currencyUnit', 'estimatedCreditTenths', 'modelId', 'modelVersion', 'pricingVersion', 'taskType']);
+        assert.ok(Object.isFrozen(result));
+        for (const changes of [{ prompt: 'unused' }, { imageAssetId: 'unused' }, { outputCount: 2 }, { size: '2048x2048' }]) {
+            rejects(() => service.estimateImagePrice({ ...imagePriceContext(), parameters: { ...imagePriceParams, ...changes } }), 'INPUT_INVALID');
+        }
+        const wide = { ...imagePriceParams, aspectRatio: '16:9', size: sizeForPreset('16:9', '1k') };
+        const estimateWide = () => service.estimateImagePrice({ ...imagePriceContext(), parameters: wide });
+        if (config.templateType === 'image_resolution_quantity') rejects(estimateWide, 'RESOLUTION_UNMAPPED');
+        else assert.equal(estimateWide().estimatedCreditTenths, config.unitPriceTenths);
+    }
+});
+
+test('展示和估价按可信时间切换，不回退撤销价，拒绝过期目录版本和未开放图生图', () => {
+    const immediate = version(fixedImageConfig('2', { pricingVersion: 'test-immediate' }),
+        { publicationMode: 'immediate', publishedAtUs: '1500001', effectiveFromUs: '1500001' });
+    const service = createTrustedImagePriceReader({ versions: [version(fixedImageConfig('1')), immediate] });
+    const contextAt = us => imagePriceContext({ databaseTime: sample(us) });
+    assert.equal(service.summarizeImagePrice(contextAt('1500000')).unitCreditTenths, '1');
+    assert.equal(service.summarizeImagePrice(contextAt('1500001')).unitCreditTenths, '2');
+    assert.equal(service.estimateImagePrice({ ...contextAt('1500001'), parameters: imagePriceParams }).estimatedCreditTenths, '2');
+    for (const method of ['summarizeImagePrice', 'estimateImagePrice']) {
+        const params = method === 'estimateImagePrice' ? { parameters: imagePriceParams } : {};
+        rejects(() => service[method]({ ...imagePriceContext({ modelVersion: 2 }), ...params }), 'MODEL_VERSION_MISMATCH');
+        rejects(() => service[method]({ ...imagePriceContext({ taskType: 'image.edit' }), ...params }), 'INPUT_INVALID');
+        const revoked = createTrustedImagePriceReader({ versions: [version(fixedImageConfig('1')), { ...immediate, revokedAtUs: '1600000' }] });
+        rejects(() => revoked[method]({ ...contextAt('1600000'), ...params }), 'NO_ACTIVE_VERSION');
+    }
+});
+
+test('历史预约模式保持原快照，显式预约仍要求整秒', () => {
+    const legacy = quote();
+    const explicit = createTrustedQuoteService({ versions: [version(imageConfig(), { publicationMode: 'scheduled' })] })
+        .quote({ request: imageRequest(), databaseTime: sample() });
+    assert.equal(Object.hasOwn(legacy.versionLifecycle, 'publicationMode'), false);
+    const { publicationMode, ...lifecycle } = explicit.versionLifecycle;
+    assert.equal(publicationMode, 'scheduled');
+    assert.deepEqual(lifecycle, legacy.versionLifecycle);
+    assert.equal(explicit.configHash, legacy.configHash);
+    for (const changes of [{}, { publicationMode: 'scheduled' }]) {
+        rejects(() => preparePricingVersion(version(imageConfig(), { ...changes, effectiveFromUs: '1000001' })));
+    }
+});
+
+test('立即模式在数据库微秒切点生效，之前仍选旧价', () => {
+    const config = { ...imageConfig(), pricingVersion: 'test-immediate' };
+    config.resolutions = [{ resolutionKey: '1024x1024', enabled: true, unitPriceTenths: '9' }];
+    const immediate = version(config, { publicationMode: 'immediate', publishedAtUs: '1500001', effectiveFromUs: '1500001' });
+    const service = createTrustedQuoteService({ versions: [version(), immediate] });
+    const before = service.quote({ request: imageRequest(), databaseTime: sample('1500000') });
+    const at = service.quote({ request: imageRequest(), databaseTime: sample('1500001') });
+    assert.equal(before.pricingVersion, 'test-v1');
+    assert.equal(at.pricingVersion, 'test-immediate');
+    assert.equal(at.credit_tenths, '9');
+    assert.equal(at.versionLifecycle.publicationMode, 'immediate');
+    assert.equal(at.versionLifecycle.effectiveFromUs, '1500001');
+    assertDeepFrozen(at);
+    const { snapshotHash, ...body } = at;
+    assert.equal(snapshotHash, createHash('sha256').update(stableStringify(body)).digest('hex'));
+});
+
+test('立即模式拒绝草稿、不同发布生效时点、取消及未知模式', () => {
+    const base = { publicationMode: 'immediate', publishedAtUs: '1500001', effectiveFromUs: '1500001' };
+    for (const changes of [
+        { publishedAtUs: null }, { publishedAtUs: '1500000' }, { publishedAtUs: '1500002' },
+        { cancelledAtUs: '1500001' }, { publicationMode: null }, { publicationMode: 'now' },
+    ]) rejects(() => preparePricingVersion(version(imageConfig(), { ...base, ...changes })));
+    assert.equal(preparePricingVersion(version(imageConfig(), { ...base, revokedAtUs: '1500002' })).publicationMode, 'immediate');
+});
+
+test('立即版本撤销后不回退旧价', () => {
+    const immediate = version({ ...imageConfig(), pricingVersion: 'test-immediate' }, {
+        publicationMode: 'immediate', publishedAtUs: '1500001', effectiveFromUs: '1500001', revokedAtUs: '1600000',
+    });
+    const service = createTrustedQuoteService({ versions: [version(), immediate] });
+    rejects(() => service.quote({ request: imageRequest(), databaseTime: sample('1600000') }), 'NO_ACTIVE_VERSION');
+});
+
 test('图片base_plus_increment按首张基础价计算，显式零增量合法', () => {
     const config = imageConfig();
     config.quantityMode = 'base_plus_increment';
@@ -96,8 +202,8 @@ test('图片tiered_total使用左闭右开数量档总价，当前单张命中�
 });
 
 test('图片精确覆盖任务契约所有尺寸，未登记或禁用档位拒绝', () => {
-    const mappings = { auto: '1024x1024', '1:1': '1024x1024', '16:9': '1536x864',
-        '9:16': '864x1536', '4:3': '1365x1024', '3:4': '1024x1365' };
+    const mappings = { auto: '1024x1024', '1:1': '1024x1024', '16:9': '1024x576',
+        '9:16': '576x1024', '4:3': '1024x768', '3:4': '768x1024' };
     const config = imageConfig();
     config.resolutions = [...new Set(Object.values(mappings))].map(resolutionKey => ({ resolutionKey, enabled: true, unitPriceTenths: '2' }));
     for (const [aspectRatio, size] of Object.entries(mappings)) {
@@ -105,7 +211,9 @@ test('图片精确覆盖任务契约所有尺寸，未登记或禁用档位拒�
         validateCreateTaskRequest(request);
         assert.equal(quote(config, request).normalizedInput.resolutionKey, size);
     }
-    rejects(() => quote(imageConfig(), imageRequest({ aspectRatio: '16:9', size: '1536x864' })), 'RESOLUTION_UNMAPPED');
+    // 2K 的尺寸本身是合法 payload，但旧的分辨率模板里没登记 → 必须在查价这一步拒绝，
+    // 而不是让它落到某个「就近档位」上按 1K 收费。
+    rejects(() => quote(imageConfig(), imageRequest({ aspectRatio: '16:9', qualityTier: '2k', size: '2048x1152' })), 'RESOLUTION_UNMAPPED');
     config.resolutions[0].enabled = false;
     rejects(() => quote(config), 'RESOLUTION_UNMAPPED');
     rejects(() => quote(config, imageRequest({ size: '1025x1024' })), 'INPUT_INVALID');
@@ -438,4 +546,67 @@ test('内部失败只序列化粗码，消息和堆栈不泄漏价格配置', ()
     assert.equal(error.message, 'PRICING_UNAVAILABLE');
     assert.ok(!error.stack.includes('未知私有档位'));
     assert.ok(!Object.keys(error).includes('reason'));
+});
+
+// ── 按张计价（2026-12-04 用户决定：图片按张收费，不再用 1K/2K/4K 分档定价）─────────
+// 上游对图片是按张收的，档位与像素尺寸都不改变上游成本；
+// 因此档位只能进快照留证，绝不能当价格键——否则等于凭空造一个无成本依据的价差。
+function unitImageConfig(changes = {}) {
+    return { modelId: 'image-test', modelVersion: 1, pricingVersion: 'test-unit-v1', enabled: true,
+        templateType: 'image_unit_quantity', currencyUnit: 'credit_tenths', roundingMode: 'ceil_to_atom',
+        precisionVersion: 'integer_rational_ms_v1', roundingModeVersion: 'ceil_to_atom_v1',
+        maxOutputCount: 4, unitPriceTenths: '9', ...changes };
+}
+
+test('按张计价：档位与尺寸都不影响金额，只影响快照记录', () => {
+    const seen = new Set();
+    const cases = [
+        ['1:1', '1k', sizeForPreset('1:1', '1k')],
+        ['1:1', '2k', sizeForPreset('1:1', '2k')],
+        ['16:9', '4k', sizeForPreset('16:9', '4k')],
+        ['custom', '2k', '800x600'],
+    ];
+    for (const [aspectRatio, qualityTier, size] of cases) {
+        const result = quote(unitImageConfig(), imageRequest({ aspectRatio, qualityTier, size }));
+        assert.equal(result.credit_tenths, '9', `${qualityTier} ${size} 不该改价`);
+        // 不是价格键，但必须留证：否则事后无法回答「我买的 4K 到底请求了多大」。
+        assert.equal(result.normalizedInput.qualityTier, qualityTier);
+        assert.equal(result.normalizedInput.resolutionKey, size);
+        assert.equal(result.normalizedInput.outputCountSource, 'server_task_type_image_unit_v1');
+        seen.add(result.credit_tenths);
+    }
+    assert.deepEqual([...seen], ['9']);
+});
+
+test('按张计价：自定义尺寸与预设尺寸同价，不需要为每个新尺寸登记档位', () => {
+    const custom = quote(unitImageConfig(), imageRequest({ aspectRatio: 'custom', qualityTier: '2k', size: '1233x777' }));
+    const preset = quote(unitImageConfig(), imageRequest({ aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024' }));
+    assert.equal(custom.credit_tenths, preset.credit_tenths);
+    assert.equal(custom.normalizedInput.resolutionKey, '1233x777');
+});
+
+test('按张计价的配置必须显式给出单一单价，不再接受按档价格表', () => {
+    rejects(() => quote(unitImageConfig({ unitPriceTenths: undefined })));
+    rejects(() => quote(unitImageConfig({ unitPriceTenths: '-1' })));
+    rejects(() => quote(unitImageConfig({ unitPriceTenths: 9 })));
+    rejects(() => quote(unitImageConfig({ maxOutputCount: 0 })));
+    // 旧形状（qualities 价格表）必须被拒：留着它等于留一条「又能按档定价」的暗门。
+    rejects(() => quote(unitImageConfig({ qualities: [{ qualityTier: '1k', enabled: true, unitPriceTenths: '9' }] })));
+    rejects(() => quote(unitImageConfig({ templateType: 'image_quality_quantity' })), 'TEMPLATE_MISMATCH');
+});
+
+test('图生图报价与文生图同价，且只在显式开放 image.edit 的宿主上可算', () => {
+    const editRequest = { taskType: 'image.edit', payload: { ...imageRequest().payload,
+        imageAssetId: '3f2b1c9e-8a41-4d7e-9b52-6c0d8e1f2a34' } };
+
+    // 默认白名单不含 image.edit：报价侧必须和提交侧一样失败关闭，不能因为「只是算个价」就放行。
+    rejects(() => quote(unitImageConfig(), editRequest), 'INPUT_INVALID');
+
+    const host = createTrustedQuoteService({ versions: [version(unitImageConfig())], extraTaskTypes: ['image.edit'] });
+    const edited = host.quote({ request: editRequest, databaseTime: sample() });
+    const generated = quote(unitImageConfig(), imageRequest());
+    assert.equal(edited.taskType, 'image.edit');
+    assert.equal(edited.credit_tenths, generated.credit_tenths);
+    // 图生图的输入多一张参考图，但上游按张收费，参考图不改变单价。
+    assert.equal(edited.normalizedInput.resolutionKey, '1024x1024');
 });

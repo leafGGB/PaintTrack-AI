@@ -254,7 +254,7 @@ export default function ConfirmDialog({
       <div
         aria-hidden="true"
         onClick={closeOnBackdrop ? requestCancel : undefined}
-        className="absolute inset-0 bg-black/70 backdrop-blur-[3px]"
+        className="absolute inset-0 bg-black/75"
         style={{
           opacity: entered ? 1 : 0,
           transitionProperty: "opacity",
@@ -280,7 +280,7 @@ export default function ConfirmDialog({
           aria-busy={busy || undefined}
           tabIndex={-1}
           onClick={(event) => event.stopPropagation()}
-          className="pointer-events-auto w-full max-w-[420px] rounded-2xl border border-white/10 bg-[#0a0a0a] p-5 shadow-[0_28px_90px_-20px_rgba(0,0,0,0.95)] outline-none"
+          className="pointer-events-auto w-full max-w-[420px] rounded-[18px] border border-line-strong bg-surface-2 p-5 shadow-[0_28px_90px_-20px_rgba(0,0,0,0.95)] outline-none"
           style={{
             opacity: entered ? 1 : 0,
             transform: entered
@@ -301,8 +301,8 @@ export default function ConfirmDialog({
             <span
               className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border ${
                 isDanger
-                  ? "border-red-500/25 bg-red-500/10 text-red-400"
-                  : "border-white/10 bg-white/[0.06] text-white/80"
+                  ? "border-danger/25 bg-danger/10 text-danger"
+                  : "border-line bg-surface-3 text-ink-2"
               }`}
             >
               <DangerIcon />
@@ -310,14 +310,14 @@ export default function ConfirmDialog({
             <div className="min-w-0 flex-1">
               <h2
                 id={titleId}
-                className="text-[15px] font-semibold leading-6 text-white"
+                className="text-[15px] font-semibold leading-6 text-ink-1"
               >
                 {title}
               </h2>
               {description ? (
                 <p
                   id={descriptionId}
-                  className="mt-1.5 text-[13px] leading-relaxed text-white/55"
+                  className="mt-1.5 text-[13px] leading-relaxed text-ink-2"
                 >
                   {description}
                 </p>
@@ -328,7 +328,7 @@ export default function ConfirmDialog({
           {error ? (
             <div
               role="alert"
-              className="mt-4 rounded-xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-[12.5px] leading-relaxed text-red-200"
+              className="mt-4 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-[12.5px] leading-relaxed text-danger"
               style={{
                 opacity: entered ? 1 : 0,
                 transitionProperty: "opacity",
@@ -348,7 +348,7 @@ export default function ConfirmDialog({
               type="button"
               onClick={requestCancel}
               disabled={busy}
-              className="rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2 text-[13px] font-semibold text-white/80 transition-colors hover:bg-white/[0.09] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 disabled:cursor-not-allowed disabled:opacity-40 md:text-[12.5px]"
+              className="rounded-xl border border-line bg-surface-3 px-4 py-2 text-[13px] font-semibold text-ink-1 transition-colors hover:bg-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-line-strong disabled:cursor-not-allowed disabled:opacity-40 md:text-[12.5px]"
             >
               {busy ? (cancelBusyLabel || cancelLabel) : cancelLabel}
             </button>
@@ -359,10 +359,10 @@ export default function ConfirmDialog({
                 onConfirm?.();
               }}
               disabled={busy}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-[13px] font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-70 md:text-[12.5px] ${
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-[13px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-70 md:text-[12.5px] ${
                 isDanger
-                  ? "bg-red-500 hover:bg-red-400 focus-visible:ring-red-300/60"
-                  : "bg-[#22d3ee] text-black hover:bg-[#22d3ee]/85 focus-visible:ring-[#22d3ee]/50"
+                  ? "bg-danger text-cyan-ink hover:bg-danger/90 focus-visible:ring-danger/50"
+                  : "bg-primary text-cyan-ink hover:bg-cyan-hi focus-visible:ring-primary/50"
               }`}
             >
               {busy ? <Spinner /> : null}

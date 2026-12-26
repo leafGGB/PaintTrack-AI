@@ -9,6 +9,7 @@ const task = '33333333-3333-4333-8333-333333333333';
 const event = '44444444-4444-4444-8444-444444444444';
 const migrationPath = path.join(__dirname, '../drizzle/0027_credit_settle_release.sql');
 const sweepMigrationPath = path.join(__dirname, '../drizzle/0028_credit_settlement_sweep.sql');
+const cancellationMigrationPath = path.join(__dirname, '../drizzle/0051_cancel_settlement_boundary.sql');
 
 function fakePool({ allowed = true, prior = null, eventId = event, failure = null, balances = { available: '7', reserved: '0' } } = {}) {
     const calls = [];
@@ -234,6 +235,36 @@ test('批量收敛同时要求 ledger owner 身份，候选为空时不发起裁
     assert.deepEqual({ examined: result.examined, finalized: result.finalized, failed: result.failed },
         { examined: 0, finalized: [], failed: [] });
     assert.equal(empty.calls.some(text => text.includes('credit_finalize_task')), false);
+});
+
+test('0051 共享 Provider outcome 判定：未决调用不裁决，成功证据优先结算', () => {
+    const source = fs.readFileSync(cancellationMigrationPath, 'utf8');
+    assert.match(source, /CREATE FUNCTION public\.credit_task_outcome\(p_task_id uuid, p_task_status text\)/);
+    assert.match(source, /CREATE OR REPLACE FUNCTION public\.credit_finalize_task/);
+    assert.match(source, /CREATE OR REPLACE FUNCTION public\.credit_pending_settlements/);
+    const finalizeSql = source.split('EXECUTE $finalize$')[1];
+    const pendingSql = source.split('EXECUTE $pending$')[1];
+    assert.match(finalizeSql, /SELECT t\.status, public\.credit_task_outcome\(t\.id, t\.status\) INTO task_status, allowed_outcome/);
+    assert.match(pendingSql, /SELECT r\.task_id, r\.user_id, r\.credit_tenths,\s+public\.credit_task_outcome\(t\.id, t\.status\)/);
+    assert.match(pendingSql, /AND public\.credit_task_outcome\(t\.id, t\.status\) IS NOT NULL/);
+    assert.match(source, /p\.status = 'succeeded'\) > 0 THEN 'settle'/);
+    assert.match(source, /p\.status = 'failed' AND p\.provider_job_id IS NOT NULL/);
+    assert.match(source, /p\.status = 'cancelled' AND p\.provider_job_id IS NOT NULL/);
+    assert.match(source, /ELSE NULL/);
+    assert.match(source, /CREDIT_PROVIDER_OUTCOME_UNPROVEN/);
+    assert.match(source, /reservation\.credit_tenths/);
+    assert.doesNotMatch(source, /p_credit_tenths|provider_cost|actual_cost/i);
+
+    // provider_calls 只对隔离账务 owner 增加四列 SELECT；Web/Worker/cleanup 不得获得账务读权。
+    assert.match(source, /GRANT SELECT\(task_id,status,provider_job_id,last_error_code\) ON public\.provider_calls TO %I/);
+    assert.doesNotMatch(source, /GRANT (?:SELECT|INSERT|UPDATE|DELETE|ALL)[^;]*ON public\.provider_calls TO[^;]*(?:pt_runtime|pt_web|pt_worker|pt_cleanup)/i);
+    assert.match(source, /GRANT CREATE ON SCHEMA public TO %I/);
+    assert.match(source, /SET LOCAL ROLE %I/);
+    assert.match(source, /RESET ROLE/);
+    assert.match(source, /REVOKE CREATE ON SCHEMA public FROM %I/);
+    assert.match(source, /REVOKE ALL ON FUNCTION public\.credit_task_outcome\(uuid, text\) FROM PUBLIC/);
+    assert.match(source, /REVOKE ALL ON FUNCTION public\.credit_finalize_task\(uuid, uuid, text\) FROM PUBLIC/);
+    assert.match(source, /REVOKE ALL ON FUNCTION public\.credit_pending_settlements\(integer\) FROM PUBLIC/);
 });
 
 test('0028 迁移只新增只读扫描，不放开写权限', () => {

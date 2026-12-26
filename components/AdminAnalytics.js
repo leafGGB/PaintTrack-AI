@@ -34,7 +34,7 @@ export function AdminAnalyticsView({ data }) {
         <p className="mt-3 text-xs leading-6 text-slate-500">Top {data.topLimit} · 按 taskCount 降序，历史模型身份升序；非实际上游请求数。未归类不进入本榜。</p>
         <ol className="mt-5 space-y-5">{data.models.map((row, index) => <li key={`${row.logicalModelPk}:${row.logicalModelId}`}>
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm"><span className="break-all font-medium">{index + 1}. {row.logicalModelId}</span><span className="tabular-nums">{row.taskCount} 任务 · 当前成功 {row.succeededTaskCount}</span></div>
-          <div aria-hidden="true" className="mt-2 h-3 overflow-hidden rounded-full bg-violet-50"><div className="h-full rounded-full bg-violet-500" style={{ width: row.barWidth }} /></div>
+          <div aria-hidden="true" className="mt-2 h-3 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-slate-900" style={{ width: row.barWidth }} /></div>
           <p className="mt-1 break-all text-xs text-slate-400">历史模型 PK：{row.logicalModelPk}</p>
         </li>)}</ol>
         {data.models.length === 0 && <p className="mt-5 text-sm text-slate-500">窗口内无已归类模型任务。</p>}
@@ -64,18 +64,29 @@ export function AdminAnalyticsView({ data }) {
   </div>;
 }
 
+// 跨页面切换时保留上次成功结果（仅存本标签页内存，刷新浏览器即失效）：
+// 切回本页先用它渲染，同时后台重新读取；读取失败即丢弃缓存并显示错误态。
+let lastAnalytics = null;
+
 export default function AdminAnalytics() {
-  const [state, setState] = useState({ status: 'loading', data: null });
+  const [state, setState] = useState(lastAnalytics ?? { status: 'loading', data: null });
   useEffect(() => {
-    let active = true;
-    loadAdminAnalytics().then(data => {
-      if (active) setState({ status: 'ready', data });
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadAdminAnalytics({ signal }).then(data => {
+      if (!signal.aborted) {
+        lastAnalytics = { status: 'ready', data };
+        setState(lastAnalytics);
+      }
     }).catch(() => {
-      if (active) setState({ status: 'error', data: null });
+      if (!signal.aborted) {
+        lastAnalytics = null;
+        setState({ status: 'error', data: null });
+      }
     });
-    return () => { active = false; };
+    return () => controller.abort();
   }, []);
-  if (state.status === 'loading') return <section role="status" className={card}>正在加载演示分析数据……</section>;
-  if (state.status === 'error') return <section role="alert" className={card}>分析数据暂时不可用，不回退或生成替代数据。</section>;
+  if (state.status === 'loading') return <section role="status" className={card}>正在加载使用分析数据……</section>;
+  if (state.status === 'error') return <section role="alert" className={card}>分析数据暂时不可用，请稍后刷新页面重试。</section>;
   return <AdminAnalyticsView data={state.data} />;
 }

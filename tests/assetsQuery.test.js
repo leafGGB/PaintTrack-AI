@@ -5,15 +5,15 @@ const owner = '10000000-0000-4000-8000-000000000001';
 const id = '20000000-0000-4000-8000-000000000001';
 
 test('asset collection only queries owner ready undeleted media and projects safe fields with microsecond cursor', async () => {
-  const row = { id, media_type: 'image', mime_type: 'image/png', size_bytes: '123', cursor_time: '2026-11-21T01:00:00.123456Z', storage_key: 'private' };
+  const row = { id, media_type: 'image', mime_type: 'image/png', size_bytes: '123', expires_at_iso: null, cursor_time: '2026-11-21T01:00:00.123456Z', storage_key: 'private' };
   const service = createAssetsQueryService({ pool: { query: async (sql, args) => {
     assert.match(sql, /owner_id = \$1::uuid/); assert.match(sql, /status = 'ready'/);
-    assert.match(sql, /deleted_at IS NULL/); assert.match(sql, /ORDER BY created_at DESC, id DESC/);
+    assert.match(sql, /deleted_at IS NULL/); assert.match(sql, /ORDER BY a\.created_at DESC, a\.id DESC/);
     assert.deepEqual(args, [owner, 'image', null, null, 2]);
     return { rows: [row, { ...row, id: '20000000-0000-4000-8000-000000000002' }] };
   } } });
   const page = await service.list({ ownerId: owner, media: 'image', limit: '1' });
-  assert.deepEqual(page.items[0], { id, mediaType: 'image', mimeType: 'image/png', sizeBytes: 123, createdAt: row.cursor_time, resultUrl: `/api/assets/${id}/content` });
+  assert.deepEqual(page.items[0], { id, mediaType: 'image', mimeType: 'image/png', sizeBytes: 123, expiresAt: null, createdAt: row.cursor_time, resultUrl: `/api/assets/${id}/content` });
   assert.deepEqual(decodeCursor(page.nextCursor), { id, createdAt: row.cursor_time });
   assert.ok(!JSON.stringify(page).includes('private'));
 });
@@ -33,9 +33,9 @@ test('all assets use one mixed-media keyset across pages, including equal timest
   const service = createAssetsQueryService({ pool: { query: async (sql, args) => {
     assert.match(sql, /owner_id = \$1::uuid/);
     assert.match(sql, /media_type IN \('image', 'video'\)/);
-    assert.match(sql, /\$2::text = 'all' OR media_type = \$2::text/);
-    assert.match(sql, /\(created_at, id\) < \(\$3::timestamptz, \$4::uuid\)/);
-    assert.match(sql, /ORDER BY created_at DESC, id DESC/);
+    assert.match(sql, /\$2::text = 'all' OR a\.media_type = \$2::text/);
+    assert.match(sql, /\(a\.created_at, a\.id\) < \(\$3::timestamptz, \$4::uuid\)/);
+    assert.match(sql, /ORDER BY a\.created_at DESC, a\.id DESC/);
     calls.push(args);
     return { rows: calls.length === 1 ? [newest, boundary, tied] : [tied, oldest] };
   } } });

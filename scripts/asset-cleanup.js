@@ -9,9 +9,12 @@
  *                                   [--no-orphans] [--batch-size 50]
  *                                   [--max-attempts 5] [--interval 60]
  *
- * 一轮会跑两段互不重叠的清理：
- *   1. `deleted` 行：用户已软删除，按行上登记的 storage_key 删除对象（asset_cleanup 事件）。
- *   2. `pending`/`uploading` 行：归档中途被强杀留下的孤儿，键由 (owner_id,id) 推导
+ * 一轮会跑四段互不重叠的清理：
+ *   1. 到期软删：`ready` 且 `expires_at <= now()` 且无活跃引用的行 → `deleted`
+ *      （走 SECURITY DEFINER 函数 `expire_ready_assets`，cleanup 角色没有 status 写权限）。
+ *   2. 过期回收：只删「刚过期」的对象，retention 取 0，避免 7 天保留期变成 8 天。
+ *   3. `deleted` 行：用户已软删除，按行上登记的 storage_key 删除对象（asset_cleanup 事件）。
+ *   4. `pending`/`uploading` 行：归档中途被强杀留下的孤儿，键由 (owner_id,id) 推导
  *      （asset_orphan_reclaim 事件）。
  *
  * 该进程只使用 cleanup 角色：能读定位键与生命周期时间、能写清理进度列，不能读用户/任务表，
@@ -22,6 +25,7 @@ const path = require('node:path');
 const { Pool } = require('pg');
 const { MAX_BATCH_SIZE, MAX_RETENTION_MS, purgeDeletedAssets } = require('../lib/server/assetPurge');
 const { MAX_ABANDONMENT_MS, reclaimAbandonedAssets } = require('../lib/server/orphanReclaim');
+const { expireAssets } = require('../lib/server/assetExpiry');
 const { createFileObjectStore } = require('../lib/server/storage/fileObjectStore');
 
 const USAGE = `asset-cleanup: purge objects of soft-deleted assets, reclaim abandoned uploads
@@ -189,6 +193,28 @@ async function main({
     }
 
     const runOnce = async () => {
+        // 第一段：到期软删。必须在清理之前跑——刚过期的行还是 ready，清理段看不见它们。
+        // 走 SECURITY DEFINER 函数，cleanup 角色没有 status 写权限（边界有负例守着）。
+        const expiry = await expireAssets({ pool: client, batchSize: options.batchSize, dryRun: options.dryRun });
+        sink.log(JSON.stringify({
+            event: 'asset_expiry',
+            dryRun: expiry.dryRun,
+            cutoff: expiry.cutoff,
+            claimed: expiry.claimed,
+            expiredIds: expiry.expired,
+        }));
+        // 第二段：只清「刚过期」的行，retention 取 0——否则 7 天保留期实际会变成 8 天。
+        const expiredPurge = await purgeDeletedAssets({
+            pool: client,
+            objectStore,
+            retentionMs: 0,
+            batchSize: options.batchSize,
+            maxAttempts: options.maxAttempts,
+            dryRun: options.dryRun,
+            expiredOnly: true,
+        });
+        sink.log(JSON.stringify({ ...summarize(expiredPurge), event: 'asset_cleanup_expired' }));
+        // 第三段：用户主动软删的行，按 24 小时宽限删（保持原语义）。
         const summary = await purgeDeletedAssets({
             pool: client,
             objectStore,
@@ -200,7 +226,7 @@ async function main({
         sink.log(JSON.stringify(summarize(summary)));
         let reclaim = null;
         if (options.orphans) {
-            // 两段互不重叠：上一段只认 status='deleted'，这一段只认 pending/uploading。
+            // 各段互不重叠：宽限段与过期段按 expires_at 区分，这一段只认 pending/uploading。
             reclaim = await reclaimAbandonedAssets({
                 pool: client,
                 objectStore,
@@ -211,7 +237,7 @@ async function main({
             });
             sink.log(JSON.stringify(summarizeReclaim(reclaim)));
         }
-        return { summary, reclaim };
+        return { expiry, expiredPurge, summary, reclaim };
     };
 
     let timer = null;
@@ -226,7 +252,11 @@ async function main({
     const onSignal = () => { void shutdown(); };
 
     try {
-        await client.connect();
+        // Pool.connect() 是「借出」而非「建连」：拿到的连接不归还，后续 pool.query 在
+        // max=1 下永远拿不到连接，只会等到 connectionTimeoutMillis 抛一个无 SQLSTATE 的
+        // Error（CLI 回显成 code:"Error"，看不出是池耗尽）。所以探活后立刻 release。
+        const connection = await client.connect();
+        if (connection && typeof connection.release === 'function') connection.release();
         sink.log(JSON.stringify({ event: 'asset_cleanup_start', target: describeTarget(configuration.url), dryRun: options.dryRun }));
         if (options.intervalSeconds > 0) {
             process.once('SIGINT', onSignal);
@@ -244,6 +274,7 @@ async function main({
         }
         const result = await runOnce();
         const failed = result.summary.failed.length > 0
+            || result.expiredPurge.failed.length > 0
             || (result.reclaim ? result.reclaim.failed.length > 0 : false);
         await client.end().catch(() => {});
         return failed ? 1 : 0;

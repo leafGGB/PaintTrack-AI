@@ -90,14 +90,13 @@ async function checkAuthorization(pool, owner, record) {
     assert.equal((await repeated.json()).asset.alreadyDeleted, true);
     record('真实PG软删除保留storage_key与元数据、读取立即404、重复删除幂等200', 'passed');
 
-    // 列级授权必须刚好够用：可写删除三列，不可写对象元数据与存储定位。
-    // 注意 status 本身是允许列，因此不能用"改 status"来代表越权，必须换成未授权列。
+    // 列级授权必须刚好够用：可写归档与软删除所需列，不可改对象元数据和归属。
+    // status、storage_key、checksum_sha256、updated_at 是上传归档需要的授权列，不能作为越权负例。
     assert.equal((await read(sessions[0], id)).status, 200);
     for (const text of [
         "UPDATE assets SET mime_type='image/jpeg' WHERE id=$1",
-        "UPDATE assets SET storage_key='users/other' WHERE id=$1",
         'UPDATE assets SET size_bytes=32 WHERE id=$1',
-        "UPDATE assets SET checksum_sha256=repeat('a',64) WHERE id=$1",
+        "UPDATE assets SET metadata='{}'::jsonb WHERE id=$1",
         `UPDATE assets SET owner_id='${randomUUID()}' WHERE id=$1`,
     ]) {
         await assert.rejects(pool.query(text, [id]), (error) => error.code === '42501');

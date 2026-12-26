@@ -1,0 +1,48 @@
+/* PaintTrack 设计令牌 —— 黑青工作室（定稿方向：docs/design/demo/obsidian-cyan.html）
+   本文件只定义变量；组件通过 var() 或 tailwind.config.js 的映射使用。
+   规则：全站只有青一个强调色；表面/文字只用下列灰阶；禁止新增发光、渐变类色值。 */
+:root {
+  /* 表面：近黑三层 */
+  --bg: #050607;
+  --s1: #0a0c0e;
+  --s2: #101316;
+  --s3: #161a1e;
+  --line: #1e2328;
+  --line-strong: #2c333a;
+
+  /* 文字 */
+  --ink-1: #f3f6f8;
+  --ink-2: #a9b3bc;
+  --ink-3: #7e8993;
+
+  /* 唯一强调色：青（深底对比 10.1:1；青底配 --cyan-ink） */
+  --cyan: #22d3ee;
+  --cyan-hi: #67e8f9;
+  --cyan-wash: rgba(34, 211, 238, .12);
+  --cyan-ink: #041417;
+  --danger: #ff6470;
+
+  /* 圆角 */
+  --r-sm: 5px;
+  --r-md: 8px;
+  --r-lg: 14px;
+  --r-xl: 18px;
+
+  /* 动效 */
+  --ease: cubic-bezier(.16, 1, .3, 1);
+
+  /* 字体：由 app/layout.js 的 next/font 注入前半段变量 */
+  --font-ui: var(--font-inter), "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "SFMono-Regular", Menlo, Consolas, "PingFang SC", monospace;
+  --font-serif: var(--font-instrument-serif), Georgia, "Times New Roman", serif;
+
+  /* 旧变量别名：仅过渡期兼容，新代码一律使用上面的令牌 */
+  --color-primary: var(--cyan);
+  --bg-app: var(--bg);
+  --bg-panel: var(--s1);
+  --bg-card: var(--s2);
+  --border-color: var(--line);
+  --border-radius-xl: var(--r-lg);
+  --glass-bg: var(--s2);
+  --glass-border: var(--line);
+}

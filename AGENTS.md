@@ -4,7 +4,7 @@
 
 1. `docs/ImplementationPlan/PAINTTRACK_ONBOARDING.md` — 项目现状、文档地图、环境搭建、常见坑
 2. `docs/ImplementationPlan/PAINTTRACK_DEVELOPMENT_PROCESS.md` — 总体执行顺序与门禁（先看 §10.4 和文末「阶段状态速查」）
-3. `docs/records/HANDOFF_2026-11-17.md` — 当前阶段 6 交接（`HANDOFF_2026-11-16.md` 为历史记录；`HANDOFF_2026-11-13.md` 仍对阶段 5.x / 本地环境细节有效）
+3. `docs/records/HANDOFF_2026-12-18.md` — Image Studio 取消任务入口（70 项 Studio 定向回归）、#18 标准 `image.generate` 浏览器用户报告、#29 受控 `image.edit` 闭环只读核对及 #30 刷新后从 Studio 历史恢复并打开结果的用户目击。#30 使用本地合成和新隔离宿主；普通 Mock 图生图实机验收仍按用户要求延期，真实 Provider、收费和生产均未获授权。`HANDOFF_2026-12-17.md` 记录普通 Mock 显式合成图生图门禁与 133 项参考图链路回归；前序受控合成图生图 Studio 目击见 `HANDOFF_2026-12-14.md` §0.9，#233 取消与固定报价停点见其第 3–6 节；`HANDOFF_2026-12-01.md` 为阶段 8 历史交接（含路径陷阱、环境坑），`HANDOFF_2026-11-23.md`（#170 试跑门禁）与 `HANDOFF_2026-11-17.md`（阶段 6）为更早历史记录；`HANDOFF_2026-11-13.md` 仍对阶段 5.x / 本地环境细节有效
 
 要动具体阶段，再加读 `docs/records/PHASE*.md`；涉及数据库加读 `docs/records/DB_SETUP.md`。
 

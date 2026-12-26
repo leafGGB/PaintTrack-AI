@@ -38,10 +38,36 @@ async function checkAdminModelsProjection(admin, runtimeUrl, names, record) {
         for (const role of [names.migrationRole, names.workerRole, names.cleanupRole, names.bootstrapRole]) {
             assert.equal((await admin.query('SELECT has_function_privilege($1,$2,\'EXECUTE\') AS allowed', [role, signature])).rows[0].allowed, false);
         }
-        for (const table of ['provider_instances', 'provider_models', 'model_provider_bindings', 'pricing_versions']) {
-            assert.equal((await pool.query("SELECT has_any_column_privilege(current_user,$1,'SELECT') AS allowed", [`public.${table}`])).rows[0].allowed, false);
+        // #120：Web 现在为提交时生成路由快照而读取三张目录表的最小元数据列。
+        // 保留本 fixture 的安全意图：无表级 SELECT、精确列白名单、敏感配置/定价数据仍不可读。
+        const expectedCatalogReads = {
+            provider_instances: ['adapter_type', 'config_version', 'credential_version', 'enabled', 'id'],
+            provider_models: ['capabilities', 'enabled', 'id', 'media_type', 'operation_profile',
+                'provider_instance_id', 'request_mapping_version', 'response_mapping_version', 'upstream_model_name', 'validation_state'],
+            model_provider_bindings: ['binding_version', 'enabled', 'id', 'is_primary', 'logical_model_pk', 'priority', 'provider_model_id'],
+            pricing_versions: [],
+        };
+        for (const [table, expectedColumns] of Object.entries(expectedCatalogReads)) {
+            const tableSelect = (await pool.query("SELECT has_table_privilege(current_user,$1,'SELECT') AS allowed", [`public.${table}`])).rows[0].allowed;
+            assert.equal(tableSelect, false, `public.${table} 不得有表级 SELECT`);
+            const readable = await pool.query(`SELECT a.attname AS column_name
+                FROM pg_attribute a WHERE a.attrelid=$1::regclass AND a.attnum>0 AND NOT a.attisdropped
+                    AND has_column_privilege(current_user,a.attrelid,a.attname,'SELECT')
+                ORDER BY a.attname`, [`public.${table}`]);
+            assert.deepEqual(readable.rows.map((row) => row.column_name), expectedColumns,
+                `public.${table} 列级 SELECT 必须精确匹配最小白名单`);
         }
-        record('管理员模型投影 owner 与运行角色 ACL', 'passed');
+        for (const sql of [
+            'SELECT base_url FROM public.provider_instances LIMIT 1',
+            'SELECT credential_ref FROM public.provider_instances LIMIT 1',
+            'SELECT slug FROM public.provider_instances LIMIT 1',
+            'SELECT parameter_mapping FROM public.provider_models LIMIT 1',
+            'SELECT created_at FROM public.model_provider_bindings LIMIT 1',
+            'SELECT * FROM public.pricing_versions LIMIT 1',
+        ]) {
+            await assert.rejects(pool.query(sql), expectSqlState('42501'), `运行角色不应执行：${sql}`);
+        }
+        record('管理员模型投影 owner 与运行角色 ACL（目录读取仅限路由元数据列）', 'passed');
 
         const first = randomUUID(), second = randomUUID(), provider = randomUUID(), tag = `pt-projection-${randomUUID()}`;
         const filter = new URLSearchParams({ q: `${tag}_`, type: 'image' });

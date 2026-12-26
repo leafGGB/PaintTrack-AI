@@ -1,8 +1,10 @@
 'use strict';
 
 const { catalog, logicalModelId, descriptor, controlledImageOwner, createSyntheticImageAdapter } = require('../lib/server/tasks/controlledImageDevelopment');
+const { controlledTaskTypeFor } = require('../lib/server/tasks/controlledTrialProfile');
 const { createFileObjectStore } = require('../lib/server/storage/fileObjectStore');
 const { bootstrapWorker } = require('../lib/server/worker');
+const { registerStopSignals } = require('../lib/server/worker/stopSignals');
 
 async function run() {
     if (typeof process.send !== 'function' || !process.connected) throw new Error('CONTROLLED_IMAGE_IPC_REQUIRED');
@@ -16,9 +18,13 @@ async function run() {
     const onMessage = (message) => { if (message === 'controlled-image-stop') stop(); };
     process.on('message', onMessage);
     process.once('disconnect', stop);
+    const disposeStopSignals = registerStopSignals(process, stop);
     try {
         await bootstrapWorker({ databaseUrl, descriptor, approvedBindings: [descriptor], secretResolver: async () => 'synthetic-fixture-only',
             objectStore, trustedCatalog: catalog, logicalModelId, approvedOwnerId: ownerId, checkStartupDatabase: true,
+            // 合成档也按 operation 分派：与真实档读同一个开关，否则「合成档跑通」证明不了
+            // 真实档能领到同一类任务（探测载荷与 approvedTaskType 都在 Worker 启动时定死）。
+            taskType: controlledTaskTypeFor({ mode: 'synthetic' }, environment),
             onHostLifecycle(control) {
                 lifecycle = control;
                 if (stopping || !process.connected) stop();
@@ -26,6 +32,7 @@ async function run() {
             },
         }, { adapterFactory: createSyntheticImageAdapter });
     } finally {
+        disposeStopSignals();
         process.removeListener('message', onMessage);
         process.removeListener('disconnect', stop);
         if (process.connected) process.disconnect();

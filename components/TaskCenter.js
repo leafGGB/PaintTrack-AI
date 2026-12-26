@@ -8,11 +8,11 @@ import ConfirmDialog from 'studio/ConfirmDialog';
 
 const ACTIVE_STATUSES = new Set(['queued', 'running']);
 const STATUS_STYLES = {
-  queued: 'border-white/10 bg-white/[0.04] text-white/65',
-  running: 'border-cyan-400/25 bg-cyan-400/10 text-cyan-200',
-  succeeded: 'border-emerald-400/20 bg-emerald-400/10 text-emerald-200',
-  failed: 'border-rose-400/20 bg-rose-400/10 text-rose-200',
-  cancelled: 'border-white/10 bg-white/[0.04] text-white/45',
+  queued: 'border-line bg-surface-2 text-ink-2',
+  running: 'border-primary/25 bg-primary/10 text-cyan-hi',
+  succeeded: 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300',
+  failed: 'border-danger/25 bg-danger/10 text-danger',
+  cancelled: 'border-line bg-surface-2 text-ink-3',
 };
 
 export default function TaskCenter({ locale = 'en', triggerClassName = '' }) {
@@ -169,7 +169,7 @@ export default function TaskCenter({ locale = 'en', triggerClassName = '' }) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className={triggerClassName || 'relative flex h-9 items-center gap-2 rounded-md border border-white/10 bg-white/5 px-3 text-[13px] font-semibold text-white/75 transition-colors hover:border-cyan-300/30 hover:bg-white/10 hover:text-white'}
+        className={triggerClassName || 'relative flex h-9 items-center gap-2 rounded-md border border-line-strong bg-surface-2 px-3 text-[13px] font-semibold text-ink-2 transition-colors hover:border-primary/40 hover:bg-surface-3 hover:text-ink-1'}
         aria-haspopup="dialog"
         aria-expanded={open}
       >
@@ -178,74 +178,74 @@ export default function TaskCenter({ locale = 'en', triggerClassName = '' }) {
         </svg>
         <span>{text.title}</span>
         {tasks.some((task) => ACTIVE_STATUSES.has(task.status)) && (
-          <span className="h-1.5 w-1.5 rounded-full bg-[#22d3ee]" aria-label={isZh ? '有进行中的任务' : 'Active tasks'} />
+          <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-label={isZh ? '有进行中的任务' : 'Active tasks'} />
         )}
       </button>
 
       {open && (
-        <div className="fixed inset-0 z-[300] flex justify-end bg-black/60 backdrop-blur-[2px]" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="task-center-title" className="flex h-full w-full max-w-[460px] flex-col border-l border-white/10 bg-[#09090b] text-white shadow-2xl">
-            <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.07] px-5">
+        <div className="fixed inset-0 z-[300] flex justify-end bg-black/60" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="task-center-title" className="flex h-full w-full max-w-[460px] flex-col border-l border-line bg-surface-1 text-ink-1 shadow-2xl">
+            <header className="flex h-14 shrink-0 items-center justify-between border-b border-line px-5">
               <div className="flex items-center gap-2.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#22d3ee]" />
+                <span className="h-1.5 w-1.5 rounded-full bg-primary" />
                 <h2 id="task-center-title" className="text-sm font-semibold">{text.title}</h2>
-                <span className="text-xs text-white/35">{tasks.length}</span>
+                <span className="text-xs text-ink-3">{tasks.length}</span>
               </div>
               <div className="flex items-center gap-1">
-                <button type="button" onClick={() => loadTasks()} className="flex h-8 w-8 items-center justify-center rounded-md text-white/45 transition-colors hover:bg-white/[0.06] hover:text-white" aria-label={text.refresh} title={text.refresh}>
+                <button type="button" onClick={() => loadTasks()} className="flex h-8 w-8 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink-1" aria-label={text.refresh} title={text.refresh}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.4-3"/></svg>
                 </button>
-                <button type="button" onClick={() => { setOpen(false); setSelectedTask(null); }} className="flex h-8 w-8 items-center justify-center rounded-md text-white/45 transition-colors hover:bg-white/[0.06] hover:text-white" aria-label={text.close}>
+                <button type="button" onClick={() => { setOpen(false); setSelectedTask(null); }} className="flex h-8 w-8 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink-1" aria-label={text.close}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
                 </button>
               </div>
             </header>
 
-            {error && <div role="alert" className="mx-4 mt-3 border border-rose-400/20 bg-rose-400/[0.07] px-3 py-2 text-xs leading-5 text-rose-200">{error}</div>}
+            {error && <div role="alert" className="mx-4 mt-3 border border-danger/25 bg-danger/10 px-3 py-2 text-xs leading-5 text-danger">{error}</div>}
 
             {selectedTask && (
-              <div className="border-b border-white/[0.07] bg-white/[0.02] px-5 py-4">
+              <div className="border-b border-line bg-surface-2 px-5 py-4">
                 <div className="mb-3 flex items-center justify-between gap-3">
-                  <h3 className="text-xs font-semibold text-white/85">{text.details}</h3>
-                  <button type="button" onClick={() => setSelectedTask(null)} className="text-[11px] text-white/40 hover:text-white/80">{text.closeDetails}</button>
+                  <h3 className="text-xs font-semibold text-ink-1">{text.details}</h3>
+                  <button type="button" onClick={() => setSelectedTask(null)} className="text-[11px] text-ink-3 hover:text-ink-1">{text.closeDetails}</button>
                 </div>
                 <dl className="grid grid-cols-[90px_1fr] gap-x-3 gap-y-2 text-[11px] leading-4">
-                  <dt className="text-white/35">{text.status}</dt><dd><StatusPill status={selectedTask.status} labels={text.statuses} /></dd>
-                  <dt className="text-white/35">{text.taskType}</dt><dd className="break-all text-white/70">{selectedTask.taskType}</dd>
-                  <dt className="text-white/35">ID</dt><dd className="break-all font-mono text-white/45">{selectedTask.id}</dd>
-                  <dt className="text-white/35">{text.created}</dt><dd className="text-white/60">{formatDate(selectedTask.createdAt, locale)}</dd>
-                  {selectedTask.errorCode && <><dt className="text-white/35">{text.errorCode}</dt><dd className="font-mono text-rose-200">{selectedTask.errorCode}</dd></>}
-                  {selectedTask.result && <><dt className="text-white/35">{text.result}</dt><dd className="break-all font-mono text-white/60">{JSON.stringify(selectedTask.result)}</dd></>}
+                  <dt className="text-ink-3">{text.status}</dt><dd><StatusPill status={selectedTask.status} labels={text.statuses} /></dd>
+                  <dt className="text-ink-3">{text.taskType}</dt><dd className="break-all text-ink-2">{selectedTask.taskType}</dd>
+                  <dt className="text-ink-3">ID</dt><dd className="break-all font-mono text-ink-3">{selectedTask.id}</dd>
+                  <dt className="text-ink-3">{text.created}</dt><dd className="text-ink-2">{formatDate(selectedTask.createdAt, locale)}</dd>
+                  {selectedTask.errorCode && <><dt className="text-ink-3">{text.errorCode}</dt><dd className="font-mono text-danger">{selectedTask.errorCode}</dd></>}
+                  {selectedTask.result && <><dt className="text-ink-3">{text.result}</dt><dd className="break-all font-mono text-ink-2">{JSON.stringify(selectedTask.result)}</dd></>}
                 </dl>
               </div>
             )}
 
             <div className="min-h-0 flex-1 overflow-y-auto">
               {loading && tasks.length === 0 ? (
-                <div className="px-5 py-10 text-center text-xs text-white/40">{text.loading}</div>
+                <div className="px-5 py-10 text-center text-xs text-ink-3">{text.loading}</div>
               ) : tasks.length === 0 ? (
-                <div className="mx-5 mt-8 border border-white/[0.07] bg-white/[0.02] px-5 py-8 text-center">
-                  <div className="mx-auto mb-3 flex h-9 w-9 items-center justify-center border border-white/10 bg-white/[0.03] text-cyan-200/80">
+                <div className="mx-5 mt-8 border border-line bg-surface-2 px-5 py-8 text-center">
+                  <div className="mx-auto mb-3 flex h-9 w-9 items-center justify-center border border-line-strong bg-surface-3 text-primary">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
                   </div>
-                  <p className="text-sm font-medium text-white/75">{text.empty}</p>
-                  <p className="mt-1 text-xs text-white/35">{text.emptyHint}</p>
+                  <p className="text-sm font-medium text-ink-1">{text.empty}</p>
+                  <p className="mt-1 text-xs text-ink-3">{text.emptyHint}</p>
                 </div>
               ) : (
-                <ul className="divide-y divide-white/[0.06]">
+                <ul className="divide-y divide-line">
                   {tasks.map((task) => (
-                    <li key={task.id} className="px-5 py-3.5 transition-colors hover:bg-white/[0.02]">
+                    <li key={task.id} className="px-5 py-3.5 transition-colors hover:bg-surface-2">
                       <div className="flex items-start justify-between gap-3">
                         <button type="button" onClick={() => openTask(task)} className="min-w-0 flex-1 text-left">
                           <span className="flex flex-wrap items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-white/85">{task.taskType}</span>
+                            <span className="truncate text-[13px] font-medium text-ink-1">{task.taskType}</span>
                             <StatusPill status={task.status} labels={text.statuses} />
                           </span>
-                          <span className="mt-1.5 block text-[11px] text-white/35">{formatDate(task.updatedAt, locale)}</span>
-                          {task.cancelRequestedAt && ACTIVE_STATUSES.has(task.status) && <span className="mt-1 block text-[11px] text-amber-200/75">{text.cancelPending}</span>}
+                          <span className="mt-1.5 block text-[11px] text-ink-3">{formatDate(task.updatedAt, locale)}</span>
+                          {task.cancelRequestedAt && ACTIVE_STATUSES.has(task.status) && <span className="mt-1 block text-[11px] text-amber-200/90">{text.cancelPending}</span>}
                         </button>
                         {ACTIVE_STATUSES.has(task.status) && !task.cancelRequestedAt && (
-                          <button type="button" disabled={busyTaskId === task.id} onClick={() => setPendingCancel(task)} className="shrink-0 border border-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/55 transition-colors hover:border-rose-300/25 hover:bg-rose-300/[0.06] hover:text-rose-100 disabled:opacity-40">
+                          <button type="button" disabled={busyTaskId === task.id} onClick={() => setPendingCancel(task)} className="shrink-0 border border-line-strong px-2.5 py-1.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-danger/40 hover:bg-danger/10 hover:text-danger disabled:opacity-40">
                             {busyTaskId === task.id ? text.cancelling : text.cancel}
                           </button>
                         )}
@@ -254,9 +254,9 @@ export default function TaskCenter({ locale = 'en', triggerClassName = '' }) {
                   ))}
                 </ul>
               )}
-              {nextCursor && <div className="px-5 py-4"><button type="button" disabled={loadingMore} onClick={() => loadTasks({ cursor: nextCursor, append: true })} className="w-full border border-white/10 py-2 text-xs font-medium text-white/55 transition-colors hover:border-cyan-300/25 hover:text-white disabled:opacity-40">{loadingMore ? text.loading : text.more}</button></div>}
+              {nextCursor && <div className="px-5 py-4"><button type="button" disabled={loadingMore} onClick={() => loadTasks({ cursor: nextCursor, append: true })} className="w-full border border-line-strong py-2 text-xs font-medium text-ink-2 transition-colors hover:border-primary/40 hover:text-ink-1 disabled:opacity-40">{loadingMore ? text.loading : text.more}</button></div>}
             </div>
-            <footer className="shrink-0 border-t border-white/[0.07] px-5 py-2.5 text-[10px] text-white/30">{isZh ? '状态每 5 秒自动更新' : 'Status refreshes every 5 seconds'}</footer>
+            <footer className="shrink-0 border-t border-line px-5 py-2.5 text-[10px] text-ink-3">{isZh ? '状态每 5 秒自动更新' : 'Status refreshes every 5 seconds'}</footer>
           </section>
         </div>
       )}

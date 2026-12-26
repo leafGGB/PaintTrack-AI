@@ -37,10 +37,14 @@ function apiData(overrides = {}) {
   };
 }
 
+// next/link 的替身：App Router 下它渲染普通 <a> 但走客户端路由，
+// 因此这里用普通锚点渲染，同时在测试里保留组件身份以便断言"导航不是原生整页跳转"。
+const LinkMock = ({ href, children, ...rest }) => React.createElement('a', { href, ...rest }, children);
+
 function load(file, overrides = {}) {
   const source = transformSync(read(file), { loader: 'jsx', format: 'cjs', jsx: 'automatic' }).code;
   const loaded = { exports: {} };
-  vm.runInNewContext('(function(require,module,exports){' + source + '\n})', { AbortController, URLSearchParams, fetch: overrides.fetch, window: {} })((id) => overrides[id] || require(id), loaded, loaded.exports);
+  vm.runInNewContext('(function(require,module,exports){' + source + '\n})', { AbortController, URLSearchParams, Headers, process: { env: {} }, fetch: overrides.fetch, window: {} })((id) => overrides[id] || require(id), loaded, loaded.exports);
   return loaded.exports;
 }
 
@@ -50,6 +54,7 @@ function createHarness(pathname = '/admin') {
   const calls = [];
   let index = 0;
   let writes = 0;
+  let current = pathname;
   const hooks = {
     ...React,
     useState(initial) {
@@ -66,11 +71,14 @@ function createHarness(pathname = '/admin') {
   };
   const components = load('components/AdminShell.js', {
     react: hooks,
-    'next/navigation': { usePathname: () => pathname },
+    'next/link': { __esModule: true, default: LinkMock },
+    'next/navigation': { usePathname: () => current },
     fetch: (url, options) => new Promise((resolve, reject) => calls.push({ url, ...options, resolve, reject })),
   });
   return {
     ...components, calls,
+    // simulateAppRouterNavigation：客户端路由切换时路径变了，但布局组件实例与其 state 保持不变。
+    navigate(to) { current = to; },
     render(basePath = '/admin', children = React.createElement('p', null, '受保护子页面')) {
       index = 0;
       const tree = components.default({ basePath, children });
@@ -97,7 +105,7 @@ function findElement(tree, predicate) {
   return null;
 }
 
-for (const base of ['/admin', '/zh/admin']) {
+for (const base of ['/admin']) {
   for (const slug of modules) {
     test(`${base}${slug ? `/${slug}` : ''} 导航真实链接、中文与唯一 active 状态`, () => {
       const pathname = `${base}${slug ? `/${slug}` : ''}`;
@@ -113,44 +121,86 @@ for (const base of ['/admin', '/zh/admin']) {
   }
 }
 
-test('两组路由共用布局，总览与用户页面分离且默认中文', () => {
-  for (const [dir, base] of [['app/admin', '/admin'], ['app/zh/admin', '/zh/admin']]) {
-    assert.ok(read(`${dir}/layout.js`).includes(`<AdminShell basePath="${base}">`));
-    assert.match(read(`${dir}/layout.js`), /force-dynamic/);
-    assert.match(read(`${dir}/page.js`), /<AdminOverview \/>/);
-    assert.doesNotMatch(read(`${dir}/page.js`), /AdminCenter/);
-    assert.match(read(`${dir}/users/page.js`), /<AdminCenter/);
-  }
-  assert.match(read('components/AdminCenter.js'), /locale = 'zh'/);
-  assert.match(read('app/zh/admin/[module]/page.js'), /@\/app\/admin\/\[module\]\/page/);
+test('后台导航走客户端路由：切换模块不再重复检查管理员会话', async () => {
+  // 原生 <a href> 会整页重载，布局重新挂载 → 每点一次导航都闪一次"正在检查管理员会话"。
+  // 导航必须用 next/link，让 app/admin/layout.js 里的外壳实例与它的状态跨模块保留。
+  assert.match(read('components/AdminShell.js'), /import Link from 'next\/link'/);
+  const harness = createHarness('/admin');
+  const { tree } = harness.render();
+  assert.equal(findElement(tree, node => node.props?.href === '/admin/models').type, LinkMock);
+  assert.equal(findElement(tree, node => node.props?.href === '/admin/users').type, LinkMock);
+  assert.equal(findElement(tree, node => node.props?.href === '/admin').type, LinkMock);
+
+  harness.mount();
+  assert.equal(harness.calls.length, 1, '进入后台只请求一次会话摘要');
+  await respond(harness.calls[0], 200);
+  harness.navigate('/admin/models');
+  const after = harness.render();
+  assert.match(after.html, /模型目录/);
+  assert.match(after.html, /受保护子页面/);
+  assert.doesNotMatch(after.html, /正在检查管理员会话/);
+  assert.equal(harness.calls.length, 1, '客户端导航不应再次请求会话摘要');
 });
 
-test('analytics/models/providers/pricing 使用独立组件，其余四个未接模块保留占位，未知模块返回 notFound', async () => {
+test('后台只保留 /admin，旧前缀永久重定向，总览与用户页面分离', async () => {
+  assert.match(read('app/admin/layout.js'), /<AdminShell>/);
+  assert.match(read('app/admin/layout.js'), /force-dynamic/);
+  assert.match(read('app/admin/page.js'), /<AdminOverview \/>/);
+  assert.doesNotMatch(read('app/admin/page.js'), /AdminCenter/);
+  assert.match(read('app/admin/users/page.js'), /<AdminCenter\s*\/>/);
+  assert.match(read('components/AdminCenter.js'), /locale = 'zh'/);
+  for (const oldRoute of ['layout.js', 'page.js', '[module]/page.js', 'users/page.js']) {
+    assert.throws(() => read(`app/zh/admin/${oldRoute}`), { code: 'ENOENT' });
+  }
+  assert.deepEqual(await require('../next.config.js').redirects(), [
+    { source: '/zh/admin/:path*', destination: '/admin/:path*', permanent: true },
+  ]);
+});
+
+test('中间件为无前缀后台设置中文请求语言，其他页面保持各自语言', () => {
+  const { middleware } = load('middleware.js', {
+    'next/server': { NextResponse: { next: options => ({ options, headers: new Headers() }) } },
+    './lib/locales': { getLocaleFromPathname: pathname => pathname.startsWith('/zh/') ? 'zh' : 'en' },
+    './lib/server/observability.js': { getRequestId: () => 'request-id' },
+  });
+  for (const [pathname, language] of [['/admin', 'zh'], ['/admin/pricing', 'zh'], ['/administrator', 'en'], ['/account', 'en'], ['/zh/studio', 'zh']]) {
+    const result = middleware({ nextUrl: { pathname }, headers: new Headers({ 'x-locale': 'untrusted' }) });
+    assert.equal(result.options.request.headers.get('x-locale'), language);
+    assert.equal(result.headers.get('x-locale'), language);
+  }
+});
+
+test('八个已接模块全部使用独立组件，未知模块返回 notFound', async () => {
   const Analytics = () => null;
   const Models = () => null;
   const Providers = () => null;
   const Pricing = () => null;
-  const Pending = () => null;
+  const Tasks = () => null;
+  const Billing = () => null;
+  const Audit = () => null;
+  const Settings = () => null;
   const Page = load('app/admin/[module]/page.js', {
     'next/navigation': { notFound() { throw new Error('NOT_FOUND'); } },
-    '@/components/AdminShell': { AdminPendingPage: Pending },
+    '@/components/AdminShell': { AdminPendingPage: () => null },
     '@/components/AdminAnalytics': { default: Analytics, __esModule: true },
     '@/components/AdminModels': { default: Models, __esModule: true },
     '@/components/AdminProviders': { default: Providers, __esModule: true },
     '@/components/AdminPricing': { default: Pricing, __esModule: true },
+    '@/components/AdminTasks': { default: Tasks, __esModule: true },
+    '@/components/AdminBilling': { default: Billing, __esModule: true },
+    '@/components/AdminAudit': { default: Audit, __esModule: true },
+    '@/components/AdminSettings': { default: Settings, __esModule: true },
   }).default;
+  const components = {
+    analytics: Analytics, models: Models, providers: Providers, pricing: Pricing,
+    tasks: Tasks, billing: Billing, audit: Audit, settings: Settings,
+  };
+  // modules.slice(2) 就是这八个已接页面；一旦新增模块，这里必须同步补组件，
+  // 否则它会掉回占位页而测试不会提醒你。
+  assert.deepEqual(modules.slice(2).sort(), Object.keys(components).sort());
   for (const slug of modules.slice(2)) {
     const element = await Page({ params: Promise.resolve({ module: slug }) });
-    if (['analytics', 'models', 'providers', 'pricing'].includes(slug)) {
-      assert.equal(element.type, { analytics: Analytics, models: Models, providers: Providers, pricing: Pricing }[slug]);
-      continue;
-    }
-    assert.equal(element.type, Pending);
-    assert.equal(element.props.module, slug);
-    const harness = createHarness();
-    const html = renderToStaticMarkup(React.createElement(harness.AdminPendingPage, { module: slug }));
-    assert.match(html, /尚未开放/);
-    assert.match(html, /不提供模拟数据/);
+    assert.equal(element.type, components[slug]);
   }
   for (const slug of ['unknown', 'operations', 'users', '']) await assert.rejects(Page({ params: Promise.resolve({ module: slug }) }), /NOT_FOUND/);
 });
@@ -177,12 +227,14 @@ for (const status of [401, 403, 503, 'network-error']) {
   });
 }
 
-for (const base of ['/admin', '/zh/admin']) {
+for (const base of ['/admin']) {
   for (const status of [200, 401, 403, 503, 'network-error']) {
     test(`${base}/analytics 在 summary ${status} 时保留真实展示门禁，不因 mock 绕过`, async () => {
       const adapter = require('../lib/adminAnalyticsData');
       const { AdminAnalyticsView } = load('components/AdminAnalytics.js', { '@/lib/adminAnalyticsData': adapter });
-      const child = React.createElement(AdminAnalyticsView, { data: await adapter.loadAdminAnalytics() });
+      const { readAdminAnalyticsMock } = require('../lib/adminAnalyticsMock');
+      const data = await adapter.loadAdminAnalytics({ fetcher: async () => Response.json({ data: readAdminAnalyticsMock() }) });
+      const child = React.createElement(AdminAnalyticsView, { data });
       const harness = createHarness(`${base}/analytics`);
       assert.doesNotMatch(harness.render(base, child).html, /演示数据 \/ Mock|模型任务数排名/);
       harness.mount();
@@ -191,15 +243,15 @@ for (const base of ['/admin', '/zh/admin']) {
         await new Promise(resolve => setImmediate(resolve));
       } else await respond(harness.calls[0], status);
       const html = harness.render(base, child).html;
-      if (status === 200) assert.match(html, /演示数据 \/ Mock，非真实运营结果/);
-      else assert.doesNotMatch(html, /演示数据 \/ Mock|模型任务数排名|内部数据库故障/);
+      if (status === 200) assert.match(html, /使用分析 · 真实 API 数据/);
+      else assert.doesNotMatch(html, /使用分析 · 真实 API 数据|模型任务数排名|内部数据库故障/);
       assert.equal(harness.calls.length, 1);
       assert.equal(harness.calls[0].url, '/api/admin/summary');
     });
   }
 }
 
-for (const base of ['/admin', '/zh/admin']) {
+for (const base of ['/admin']) {
   test(`${base}/models 通过真实 API shape 注入模型页，summary 只负责后台门禁`, async () => {
     const { AdminModelsView } = load('components/AdminModels.js', { '@/lib/adminModelsData': modelsAdapter });
     const state = {
@@ -220,47 +272,51 @@ for (const base of ['/admin', '/zh/admin']) {
   });
 }
 
-for (const base of ['/admin', '/zh/admin']) {
+for (const base of ['/admin']) {
   for (const status of [200, 401, 403, 503, 'network-error']) {
     test(`${base}/providers 在 summary ${status} 时保留真实门禁，拒绝与故障不回退 Mock`, async () => {
       const adapter = require('../lib/adminProvidersData');
-      const { AdminProvidersView } = load('components/AdminProviders.js', { '@/lib/adminProvidersData': adapter });
-      const state = { status: 'ready', data: await adapter.loadAdminProviders(), filters: {}, priority: '', error: '' };
-      const child = React.createElement(AdminProvidersView, { state, setState() {} });
+      const { AdminProvidersView } = load('components/AdminProviders.js', {
+        '@/lib/adminProvidersData': adapter, '@/lib/adminModelsData': require('../lib/adminModelsData'),
+      });
+      const child = React.createElement(AdminProvidersView, {
+        instances: { status: 'ready', filters: { enabled: 'all' }, page: 1, data: { providers: [] } },
+        routes: { status: 'ready', page: 1, data: { models: [] } },
+      });
       const harness = createHarness(`${base}/providers`);
-      assert.doesNotMatch(harness.render(base, child).html, /隔离演示|demo-provider-a/);
+      assert.doesNotMatch(harness.render(base, child).html, /模型路由摘要|没有符合当前筛选条件的 Provider 实例/);
       harness.mount();
       if (status === 'network-error') {
         harness.calls[0].reject(new Error('内部 Provider 故障'));
         await new Promise(resolve => setImmediate(resolve));
       } else await respond(harness.calls[0], status);
       const html = harness.render(base, child).html;
-      if (status === 200) assert.match(html, /演示数据 \/ Mock，非真实Provider状态/);
-      else assert.doesNotMatch(html, /隔离演示|demo-provider-a|内部 Provider 故障/);
+      if (status === 200) assert.match(html, /真实 API 数据.*模型路由摘要/);
+      else assert.doesNotMatch(html, /模型路由摘要|没有符合当前筛选条件的 Provider 实例|内部 Provider 故障/);
       assert.equal(harness.calls.length, 1);
       assert.equal(harness.calls[0].url, '/api/admin/summary');
     });
   }
 }
 
-for (const base of ['/admin', '/zh/admin']) {
+for (const base of ['/admin']) {
   for (const status of [200, 401, 403, 503, 'network-error']) {
     test(`${base}/pricing 在 summary ${status} 时保留真实门禁，拒绝与故障不回退 Mock`, async () => {
-      const adapter = require('../lib/adminPricingData');
-      const { AdminPricingView } = load('components/AdminPricing.js', { '@/lib/adminPricingData': adapter });
-      const result = await adapter.createAdminPricingGateway().read();
-      const state = { status: 'ready', data: result.data, meta: result.meta, modelId: 'all', form: {}, error: '' };
-      const child = React.createElement(AdminPricingView, { state, setState() {} });
+      const { AdminPricingView } = load('components/AdminPricing.js', {
+        '@/lib/adminPricingReadData': require('../lib/adminPricingReadData'), '@/lib/adminModelsData': require('../lib/adminModelsData'),
+      });
+      const child = React.createElement(AdminPricingView, { catalog: { status: 'ready', page: 1, data: { models: [] } } });
       const harness = createHarness(`${base}/pricing`);
-      assert.doesNotMatch(harness.render(base, child).html, /非真实定价|demo-price-image/);
+      assert.doesNotMatch(harness.render(base, child).html, /定价版本摘要|模型目录为空/);
       harness.mount();
       if (status === 'network-error') {
         harness.calls[0].reject(new Error('内部定价故障'));
         await new Promise(resolve => setImmediate(resolve));
       } else await respond(harness.calls[0], status);
       const html = harness.render(base, child).html;
-      if (status === 200) assert.match(html, /演示数据 \/ Mock，非真实定价/);
-      else assert.doesNotMatch(html, /非真实定价|demo-price-image|内部定价故障/);
+      if (status === 200) assert.match(html, /定价版本摘要.*真实 API 数据.*模型目录为空/);
+      else assert.doesNotMatch(html, /定价版本摘要|模型目录为空|内部定价故障/);
+      assert.doesNotMatch(html, /demo-price-image|非真实定价/);
       assert.equal(harness.calls.length, 1);
       assert.equal(harness.calls[0].url, '/api/admin/summary');
     });
@@ -268,14 +324,14 @@ for (const base of ['/admin', '/zh/admin']) {
 }
 
 test('仅汇总成功后挂载子页面，总览显示真实计数与用户链接', async () => {
-  const harness = createHarness('/zh/admin');
-  harness.render('/zh/admin');
+  const harness = createHarness('/admin');
+  harness.render('/admin');
   harness.mount();
   await respond(harness.calls[0], 200);
-  const { html } = harness.render('/zh/admin', React.createElement(harness.AdminOverview));
+  const { html } = harness.render('/admin', React.createElement(harness.AdminOverview));
   assert.match(html, /当前快照/);
   for (const count of [7, 2, 5]) assert.ok(html.includes(`>${count}</p>`));
-  assert.match(html, /href="\/zh\/admin\/users"/);
+  assert.match(html, /href="\/admin\/users"/);
   assert.match(html, /日期筛选尚未开放/);
   assert.equal(harness.calls.length, 1);
   assert.doesNotMatch(html, /person@example|精确邮箱.*<input/);
@@ -312,7 +368,7 @@ function apiEnvelope() {
       unknown: '不得透传',
     }], nextCursor: null }, error: null,
     meta: { source: 'api', mock: false, writesAvailable: false, contractVersion: 'admin_models_read_v1', timeZone: 'UTC', scope: 'current_admin_catalog',
-      asOf: '2026-11-20T01:30:00.123Z', requestId: 'request-1', orderBy: ['logicalModelId:C:asc', 'logicalModelPk:asc'], capabilities: { catalogRead: true, bindingsRead: true, pricingRead: false, historyRead: false } }, requestId: 'request-1',
+      asOf: '2026-11-20T01:30:00.123Z', requestId: 'request-1', orderBy: ['logicalModelId:C:asc', 'logicalModelPk:asc'], capabilities: { catalogRead: true, bindingsRead: true, pricingRead: false, historyRead: false, modelToggle: true } }, requestId: 'request-1',
   };
 }
 
@@ -323,6 +379,7 @@ test('真实模型 gateway 拒绝坏 DTO 矩阵，不回退 Mock 或放宽读取
     ['多余排序', body => { body.meta.orderBy.push('displayName:asc'); }],
     ['请求标识不一致', body => { body.requestId = 'other-request'; }],
     ['错误元数据权限', body => { body.meta.capabilities.pricingRead = true; }],
+    ['启停能力非布尔', body => { body.meta.capabilities.modelToggle = 'yes'; }],
     ['非法游标', body => { body.data.nextCursor = 'bad cursor'; }],
     ['模型 UUID 无效', body => { body.data.models[0].logicalModelPk = 'invalid'; }],
     ['版本不一致', body => { body.data.models[0].logicalModelVersion += 1; }],
@@ -346,11 +403,20 @@ test('真实模型 gateway 拒绝坏 DTO 矩阵，不回退 Mock 或放宽读取
   }
 });
 
+test('服务端未声明启停能力时降级为只读，不虚构可写能力', async () => {
+  const envelope = apiEnvelope();
+  delete envelope.meta.capabilities.modelToggle;
+  const gateway = modelsAdapter.createAdminModelsGateway({ transport: async () => envelope });
+  const result = await gateway.read();
+  assert.equal(result.toggleAvailable, false);
+  assert.equal(result.writesAvailable, false);
+});
+
 test('模型 gateway 使用真实 envelope，验证元数据、版本和 UUID 绑定并克隆安全字段', async () => {
   const envelope = apiEnvelope();
   const gateway = modelsAdapter.createAdminModelsGateway({ transport: async () => envelope });
   const result = await gateway.read({ q: '标准' });
-  assert.deepEqual(result, { source: 'api', mock: false, writesAvailable: false, models: [{
+  assert.deepEqual(result, { source: 'api', mock: false, writesAvailable: false, toggleAvailable: true, models: [{
     id: 'image.standard.v1', name: '标准图像模型', type: 'image', enabled: true, catalogVersion: 3,
     logicalModelPk: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', capabilities: ['image.generate'], capabilitiesState: 'known', parameterSchemaVersion: 2,
     capabilityTemplate: { key: 'image-default', version: 1 }, bindings: [{ providerInstanceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', providerModelId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', routeRole: 'primary', routeOrder: 1, bindingVersion: 4, active: true }],

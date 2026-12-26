@@ -10,12 +10,13 @@ const logDirectory = path.join(__dirname, '../.workbuddy');
 
 function store(task = true) {
     // 每次执行独立持久化目录，按任务要求保留测试证据，不做清理。
+    fs.mkdirSync(logDirectory, { recursive: true });
     const directory = fs.mkdtempSync(path.join(logDirectory, 'worker-process-'));
     const filename = path.join(directory, 'state.json');
     fs.writeFileSync(filename, JSON.stringify({
         task: task ? {
             id: 'task-1', status: 'queued', available_at: Date.now(), attempts: 0,
-            max_attempts: 3, lease_token: null, lease_expires_at: null, worker_id: null,
+            max_attempts: 3, resume_count: 0, lease_token: null, lease_expires_at: null, worker_id: null,
         } : null,
         events: [],
     }));

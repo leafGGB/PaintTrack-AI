@@ -88,6 +88,9 @@ test('只读服务使用repeatable read/read only、按本页PK批量读取绑�
     assert.deepEqual(result.data.models[0].bindings, { readable: true, data: [projectBinding(binding())] });
     assert.equal(result.data.models[0].pricing.reason, 'NOT_AUTHORIZED');
     assert.equal(result.meta.writesAvailable, false);
+    // 启停走独立端点：读取接口仍声明不可写，只额外声明 modelToggle 能力。
+    assert.equal(result.meta.capabilities.modelToggle, true);
+    assert.deepEqual(result.meta.capabilities, { catalogRead: true, bindingsRead: true, pricingRead: false, historyRead: false, modelToggle: true });
     assert.deepEqual(database.transactions[0], { isolationLevel: 'repeatable read', accessMode: 'read only' });
     assert.equal(database.calls.filter(call => call.sql.startsWith('SELECT lm.id')).length, 1);
     assert.equal(database.calls.filter(call => call.sql.startsWith('SELECT to_char')).length, 1);

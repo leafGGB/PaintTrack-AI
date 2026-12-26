@@ -84,7 +84,8 @@ async function stopTree(child, closed, note) {
 
 test('真实 Next CLI 在环境文件创建及变更触发 watcher 重编译后仍隔离合成 canary', { timeout: 180000 }, async (t) => {
     assert.equal(process.cwd(), root, '请从嵌套项目根运行测试');
-    assert.ok(fs.statSync(scratchRoot).isDirectory());
+    fs.mkdirSync(scratchRoot, { recursive: true });
+    insideRoot(scratchRoot);
     const directory = fs.mkdtempSync(path.join(scratchRoot, 'next-env-integration-'));
     insideRoot(directory);
     const run = path.basename(directory);

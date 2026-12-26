@@ -225,6 +225,153 @@
       "when": 1794886713317,
       "tag": "0032_admin_model_binding_projection",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1795482810610,
+      "tag": "0033_trial_dispatch_log",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1795484047215,
+      "tag": "0034_trial_dispatch_task_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1795496488410,
+      "tag": "0035_resume_count",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1795756015820,
+      "tag": "0036_admin_provider_instance_projection",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1795767477668,
+      "tag": "0037_admin_pricing_version_projection",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1795768077668,
+      "tag": "0038_admin_model_toggle",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1795768677668,
+      "tag": "0039_admin_model_toggle_preview",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796087358000,
+      "tag": "0040_admin_audit_projection",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796090581360,
+      "tag": "0041_admin_provider_calls_projection",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796136000000,
+      "tag": "0042_admin_task_action_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1796139600000,
+      "tag": "0043_task_input_assets",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796362800000,
+      "tag": "0044_image_unit_pricing_wiring",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796366400000,
+      "tag": "0045_asset_expiry_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796375470635,
+      "tag": "0046_asset_upload_rate_limit_bucket",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796616603294,
+      "tag": "0047_model_catalog_submission_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796616603295,
+      "tag": "0048_model_toggle_preserves_route_version",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796866930711,
+      "tag": "0049_pricing_immediate_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796893889749,
+      "tag": "0050_image_price_head_read",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797230537365,
+      "tag": "0051_cancel_settlement_boundary",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797918379938,
+      "tag": "0052_workflow_functions",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1798182568980,
+      "tag": "0053_workflow_worker_readiness",
+      "breakpoints": true
     }
   ]
 }

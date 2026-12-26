@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { getCommonCopy, getLocaleConfig, localizeStudioPath } from '@/lib/locales';
 
@@ -18,7 +18,7 @@ const RecastStudio = dynamic(() => import('studio/RecastStudio'), { ssr: false, 
 const CinemaStudio = dynamic(() => import('studio/CinemaStudio'), { ssr: false, loading: StudioLoading });
 const AudioStudio = dynamic(() => import('studio/AudioStudio'), { ssr: false, loading: StudioLoading });
 const MarketingStudio = dynamic(() => import('studio/MarketingStudio'), { ssr: false, loading: StudioLoading });
-const WorkflowStudio = dynamic(() => import('studio/WorkflowStudio'), { ssr: false, loading: StudioLoading });
+const BuiltinWorkflowStudio = dynamic(() => import('studio/BuiltinWorkflowStudio'), { ssr: false, loading: StudioLoading });
 const AgentStudio = dynamic(() => import('studio/AgentStudio'), { ssr: false, loading: StudioLoading });
 const DesignAgentStudio = dynamic(() => import('studio/DesignAgentStudio'), { ssr: false, loading: StudioLoading });
 const AppsStudio = dynamic(() => import('studio/AppsStudio'), { ssr: false, loading: StudioLoading });
@@ -231,9 +231,24 @@ const TABS = [
 
 const NAVIGATION_CATEGORIES = [
   {
+    id: 'create',
+    label: 'Create',
+    tag: 'CREATE',
+    tabIds: ['image', 'video', 'layers', 'clipping'],
+    icon: (
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+        <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+        <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+        <path d="M17.5 14v7M14 17.5h7"/>
+      </svg>
+    )
+  },
+  {
     id: 'images',
     label: 'Images',
-    tabIds: ['image', 'layers', 'cinema', 'design-agent', 'ai-influencer'],
+    tag: 'IMAGE',
+    tabIds: ['design-agent', 'cinema', 'ai-influencer'],
     icon: (
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <rect x="3" y="3" width="18" height="18" rx="2"/>
@@ -245,7 +260,8 @@ const NAVIGATION_CATEGORIES = [
   {
     id: 'video',
     label: 'Video',
-    tabIds: ['video', 'clipping', 'motion-control', 'vibe-motion', 'lipsync', 'body-swap', 'marketing'],
+    tag: 'VIDEO',
+    tabIds: ['vibe-motion', 'motion-control', 'lipsync', 'body-swap', 'marketing'],
     icon: (
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <rect x="2" y="4" width="15" height="16" rx="2"/>
@@ -257,6 +273,7 @@ const NAVIGATION_CATEGORIES = [
   {
     id: 'audio',
     label: 'Audio',
+    tag: 'AUDIO',
     tabIds: ['audio'],
     icon: (
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -268,8 +285,9 @@ const NAVIGATION_CATEGORIES = [
   },
   {
     id: 'agents-automation',
-    label: 'Agents & Automation',
-    tabIds: ['agents', 'workflows'],
+    label: 'Automation',
+    tag: 'AGENTS',
+    tabIds: ['workflows', 'agents'],
     icon: (
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <rect x="3" y="3" width="6" height="6" rx="1"/>
@@ -281,6 +299,11 @@ const NAVIGATION_CATEGORIES = [
     )
   }
 ];
+
+const CATEGORY_TAG = Object.fromEntries(NAVIGATION_CATEGORIES.map((category) => [category.id, category.tag]));
+
+// Tabs whose Studio accepts files dropped onto the shell (also used for Ctrl+V image paste).
+const FILE_DROP_TABS = ['image', 'layers', 'video', 'clipping', 'motion-control', 'lipsync', 'body-swap', 'audio', 'marketing'];
 
 const TOP_LEVEL_TABS = ['assets', 'apps'].map((id) => TABS.find((tab) => tab.id === id));
 
@@ -324,12 +347,10 @@ const persistNotifications = (accountId, notifications) => {
   }
 };
 
-export default function StandaloneShell({ locale = 'en' }) {
+export default function StandaloneShell({ locale = 'zh' }) {
   const params = useParams();
-  const router = useRouter();
   const slug = params?.slug || [];
   const idFromParams = params?.id;
-  const tabFromParams = params?.tab;
 
   const copy = getCommonCopy(locale);
   const tabLabel = useCallback(
@@ -341,21 +362,6 @@ export default function StandaloneShell({ locale = 'en' }) {
     [copy],
   );
   const studioPath = useCallback((tabId) => localizeStudioPath(locale, tabId), [locale]);
-
-  // Helper to extract workflow details precisely from either route structure
-  const getWorkflowInfo = useCallback(() => {
-    if (idFromParams) {
-        return { id: idFromParams, tab: tabFromParams || null };
-    }
-    const wfIndex = slug.findIndex(s => s === 'workflows' || s === 'workflow');
-    if (wfIndex === -1) return { id: null, tab: null };
-    return {
-      id: slug[wfIndex + 1] || null,
-      tab: slug[wfIndex + 2] || null
-    };
-  }, [slug, idFromParams, tabFromParams]);
-
-  const { id: urlWorkflowId } = getWorkflowInfo();
 
   // Initialize activeTab from URL slug/params or default to 'image'
   const getInitialTab = () => {
@@ -375,7 +381,6 @@ export default function StandaloneShell({ locale = 'en' }) {
   const accountMenuRef = useRef(null);
   const [activeTab, setActiveTab] = useState(getInitialTab());
 
-  const [showSettings, setShowSettings] = useState(false);
   const [isHeaderVisible, setIsHeaderVisible] = useState(true);
   const [hasMounted, setHasMounted] = useState(false);
 
@@ -385,10 +390,16 @@ export default function StandaloneShell({ locale = 'en' }) {
     return false;
   });
   const [isMobileOpen, setIsMobileOpen] = useState(false);
-  const [expandedCategoryId, setExpandedCategoryId] = useState(() => (
-    getNavigationCategory(getInitialTab())?.id || NAVIGATION_CATEGORIES[0].id
-  ));
+  const [openCategories, setOpenCategories] = useState(() => {
+    const activeId = getNavigationCategory(getInitialTab())?.id;
+    return { create: true, images: true, ...(activeId ? { [activeId]: true } : {}) };
+  });
   const activeCategory = getNavigationCategory(activeTab);
+  const [creditsBalance, setCreditsBalance] = useState(null);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [commandQuery, setCommandQuery] = useState('');
+  const [commandIndex, setCommandIndex] = useState(0);
+  const commandInputRef = useRef(null);
 
   const toggleSidebar = useCallback(() => {
     setIsSidebarCollapsed(prev => {
@@ -402,19 +413,22 @@ export default function StandaloneShell({ locale = 'en' }) {
     const isCollapsedNavigation = isSidebarCollapsed && !isMobileOpen;
 
     if (!isCollapsedNavigation) {
-      setExpandedCategoryId((currentId) => (
-        currentId === categoryId ? null : categoryId
-      ));
+      setOpenCategories((previous) => ({
+        ...previous,
+        [categoryId]: !previous[categoryId],
+      }));
       return;
     }
 
-    setExpandedCategoryId(categoryId);
+    setOpenCategories((previous) => ({ ...previous, [categoryId]: true }));
     toggleSidebar();
   }, [isMobileOpen, isSidebarCollapsed, toggleSidebar]);
 
   useEffect(() => {
     if (activeCategory?.id) {
-      setExpandedCategoryId(activeCategory.id);
+      setOpenCategories((previous) => (
+        previous[activeCategory.id] ? previous : { ...previous, [activeCategory.id]: true }
+      ));
     }
   }, [activeCategory?.id]);
 
@@ -438,7 +452,7 @@ export default function StandaloneShell({ locale = 'en' }) {
         if (!active) return;
         if (result.user) {
           if (result.user.role === 'admin' && result.user.authLevel !== 'mfa') {
-            const accountPath = locale === 'zh' ? '/zh/account' : '/account';
+            const accountPath = locale === 'zh' ? '/account' : '/en/account';
             const nextPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
             window.location.replace(`${accountPath}?next=${encodeURIComponent(nextPath)}`);
             return;
@@ -464,6 +478,61 @@ export default function StandaloneShell({ locale = 'en' }) {
     setNotifications(loadStoredNotifications(currentUser.id));
     setNotificationsHydrated(true);
   }, [authStatus, currentUser?.id]);
+
+  // Header balance chip reads the real available credits; failures stay blank ("—").
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !currentUser?.id) {
+      setCreditsBalance(null);
+      return undefined;
+    }
+    const controller = new AbortController();
+    let active = true;
+    fetch('/api/account/credits?limit=1', { cache: 'no-store', credentials: 'same-origin', signal: controller.signal })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body) => {
+        if (!active) return;
+        const tenths = body?.credits?.availableTenths;
+        if (typeof tenths !== 'string' || !/^\d+$/.test(tenths)) return;
+        const value = BigInt(tenths);
+        const whole = value / 10n;
+        const fraction = value % 10n;
+        setCreditsBalance(fraction === 0n ? whole.toString() : `${whole}.${fraction}`);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [authStatus, currentUser?.id]);
+
+  // Command palette (Ctrl/Cmd+K): client-side tool jump, no extra API.
+  useEffect(() => {
+    const handleCommandKey = (event) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandQuery('');
+        setCommandOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', handleCommandKey);
+    return () => window.removeEventListener('keydown', handleCommandKey);
+  }, []);
+
+  useEffect(() => {
+    if (!commandOpen) return undefined;
+    setCommandIndex(0);
+    const timer = window.setTimeout(() => commandInputRef.current?.focus(), 0);
+    const closeOnEscape = (event) => {
+      if (event.key !== 'Escape') return;
+      setCommandOpen(false);
+      setCommandQuery('');
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [commandOpen]);
 
   const pushNotification = useCallback((notif) => {
     const now = Date.now();
@@ -506,7 +575,22 @@ export default function StandaloneShell({ locale = 'en' }) {
     return () => window.clearTimeout(timer);
   }, [notifications]);
 
-  const accountPath = locale === 'zh' ? '/zh/account' : '/account';
+  const accountPath = locale === 'zh' ? '/account' : '/en/account';
+
+  const handleLocaleChange = useCallback((event) => {
+    const nextLocale = event.target.value;
+    if (nextLocale === locale) return;
+    const currentRoot = getLocaleConfig(locale).rootPath;
+    let pathname = window.location.pathname;
+    if (currentRoot && (pathname === currentRoot || pathname.startsWith(`${currentRoot}/`))) {
+      pathname = pathname.slice(currentRoot.length) || '/studio';
+    } else if (locale === 'zh' && (pathname === '/zh' || pathname.startsWith('/zh/'))) {
+      pathname = pathname.slice('/zh'.length) || '/studio';
+    }
+    const nextRoot = getLocaleConfig(nextLocale).rootPath;
+    const nextPath = `${nextRoot}${pathname.startsWith('/') ? pathname : `/${pathname}`}`;
+    window.location.assign(`${nextPath}${window.location.search}${window.location.hash}`);
+  }, [locale]);
 
   const handleLogout = useCallback(async () => {
     setLogoutStatus('busy');
@@ -588,6 +672,8 @@ export default function StandaloneShell({ locale = 'en' }) {
       label: tabLabel(tab.id),
       count: generationCounts[tab.id],
     }));
+  const activeTaskCount = activeGenerations.reduce((total, generation) => total + generation.count, 0);
+  const isRailCollapsed = isSidebarCollapsed && !isMobileOpen;
 
   // Popstate event listener to sync tab state with URL on back/forward navigation
   useEffect(() => {
@@ -597,7 +683,11 @@ export default function StandaloneShell({ locale = 'en' }) {
       // /studio/<tab> segment, so this works for both /studio/<tab> and
       // /<locale>/studio/<tab>.
       const { rootPath } = getLocaleConfig(locale);
-      const localeAwarePath = rootPath && path.startsWith(rootPath) ? path.slice(rootPath.length) : path;
+      const localeAwarePath = rootPath && path.startsWith(rootPath)
+        ? path.slice(rootPath.length)
+        : locale === 'zh' && (path === '/zh' || path.startsWith('/zh/'))
+          ? path.slice('/zh'.length)
+          : path;
       const segments = localeAwarePath.split('/').filter(Boolean);
       const tabId = segments[1] || 'image';
       if (TABS.find(t => t.id === tabId)) {
@@ -633,26 +723,57 @@ export default function StandaloneShell({ locale = 'en' }) {
     }
   };
 
-  // Auto-hide header when inside a specific workflow view or design agent
-  useEffect(() => {
-    const isEditingWorkflow = (activeTab === 'workflows' || !!idFromParams) && urlWorkflowId;
-    const isDesignAgent = activeTab === 'design-agent';
-    
-    if (isEditingWorkflow || isDesignAgent) {
-      setIsHeaderVisible(false);
-    } else {
-      setIsHeaderVisible(true);
-    }
-  }, [activeTab, urlWorkflowId, idFromParams]);
+  const commandResults = TABS.filter((tab) => {
+    const query = commandQuery.trim().toLowerCase();
+    if (!query) return true;
+    return String(tabLabel(tab.id) || '').toLowerCase().includes(query) || tab.id.toLowerCase().includes(query);
+  });
 
-  // Global builder CSS cleanup when switching away from Workflows or Design Agent tabs
+  const openToolFromCommand = (tabId) => {
+    setCommandOpen(false);
+    setCommandQuery('');
+    setCommandIndex(0);
+    handleTabChange(tabId);
+    setIsMobileOpen(false);
+  };
+
+  const activeCommandIndex = commandResults.length > 0
+    ? Math.min(commandIndex, commandResults.length - 1)
+    : 0;
+
+  const handleCommandKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setCommandOpen(false);
+      setCommandQuery('');
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (commandResults.length === 0) return;
+      event.preventDefault();
+      setCommandIndex((current) => {
+        const currentSafe = Math.min(current, commandResults.length - 1);
+        const offset = event.key === 'ArrowDown' ? 1 : -1;
+        return (currentSafe + offset + commandResults.length) % commandResults.length;
+      });
+      return;
+    }
+    if (event.key === 'Enter' && commandResults.length > 0) {
+      event.preventDefault();
+      const selected = commandResults[activeCommandIndex] || commandResults[0];
+      openToolFromCommand(selected.id);
+    }
+  };
+
+  // Only Design Agent starts in fullscreen; workflow links open the read-only list.
   useEffect(() => {
-    const fromBuilder = sessionStorage.getItem("fromWorkflowBuilder");
-    const fromDesignAgent = sessionStorage.getItem("fromDesignAgent");
-    
-    if ((fromBuilder && activeTab !== 'workflows') || (fromDesignAgent && activeTab !== 'design-agent')) {
-      sessionStorage.removeItem("fromWorkflowBuilder");
-      sessionStorage.removeItem("fromDesignAgent");
+    setIsHeaderVisible(activeTab !== 'design-agent');
+  }, [activeTab]);
+
+  // Only Design Agent still loads global builder CSS in this shell.
+  useEffect(() => {
+    if (activeTab !== 'design-agent' && sessionStorage.getItem('fromDesignAgent')) {
+      sessionStorage.removeItem('fromDesignAgent');
       window.location.reload();
     }
   }, [activeTab]);
@@ -697,7 +818,7 @@ export default function StandaloneShell({ locale = 'en' }) {
     setIsDragging(false);
 
     const files = Array.from(e.dataTransfer.files);
-    if (files.length > 0 && ['image', 'layers', 'video', 'clipping', 'motion-control', 'lipsync', 'body-swap', 'audio', 'marketing'].includes(activeTab)) {
+    if (files.length > 0 && FILE_DROP_TABS.includes(activeTab)) {
       setPendingDrop({ tab: activeTab, files });
     }
   }, [activeTab]);
@@ -706,11 +827,25 @@ export default function StandaloneShell({ locale = 'en' }) {
     setPendingDrop((current) => current === pendingDrop ? null : current);
   }, [pendingDrop]);
 
+  // Ctrl/Cmd+V：把剪贴板里的图片文件投递给当前激活的 Studio，复用拖入的 pendingDrop 通道。
+  useEffect(() => {
+    if (authStatus !== 'authenticated') return undefined;
+    const handlePaste = (event) => {
+      if (!FILE_DROP_TABS.includes(activeTab)) return;
+      const files = Array.from(event.clipboardData?.files || []).filter((file) => file && file.type.startsWith('image/'));
+      if (files.length === 0) return;
+      event.preventDefault();
+      setPendingDrop({ tab: activeTab, files });
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [activeTab, authStatus]);
+
   if (!hasMounted || authStatus !== 'authenticated') return (
-    <div className="min-h-screen bg-[#050505] flex items-center justify-center">
+    <div className="min-h-screen bg-[var(--bg)] flex items-center justify-center">
       {authStatus === 'error'
-        ? <p role="alert" className="text-sm text-white/70">暂时无法验证登录状态，请刷新页面重试。</p>
-        : <div role="status" aria-label="正在验证登录状态" className="animate-spin text-[#22d3ee] text-3xl">◌</div>}
+        ? <p role="alert" className="text-sm text-[var(--ink-2)]">暂时无法验证登录状态，请刷新页面重试。</p>
+        : <div role="status" aria-label="正在验证登录状态" className="animate-spin text-[var(--cyan)] text-3xl">◌</div>}
     </div>
   );
 
@@ -719,7 +854,7 @@ export default function StandaloneShell({ locale = 'en' }) {
 
   return (
     <div 
-      className="h-screen bg-[#030303] flex flex-col overflow-hidden text-white relative"
+      className="h-screen bg-[var(--bg)] flex flex-col overflow-hidden text-[var(--ink-1)] relative"
       onDragOver={handleDragOver}
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
@@ -727,16 +862,16 @@ export default function StandaloneShell({ locale = 'en' }) {
     >
       {/* Drag Overlay */}
       {isDragging && (
-        <div className="fixed inset-0 z-[100] bg-[#22d3ee]/10 backdrop-blur-md border-4 border-dashed border-[#22d3ee]/50 flex items-center justify-center pointer-events-none transition-all duration-300">
-          <div className="bg-[#0a0a0a] p-8 rounded-3xl border border-white/10 shadow-2xl flex flex-col items-center gap-4 scale-110 animate-pulse">
-            <div className="w-20 h-20 bg-[#22d3ee] rounded-2xl flex items-center justify-center">
-              <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="black" strokeWidth="2.5">
+        <div className="fixed inset-0 z-[100] bg-[var(--bg)]/85 border-2 border-dashed border-[var(--cyan)]/45 flex items-center justify-center pointer-events-none">
+          <div className="bg-[var(--s2)] p-8 rounded-[var(--r-xl)] border border-[var(--line-strong)] flex flex-col items-center gap-4">
+            <div className="w-16 h-16 bg-[var(--cyan)] rounded-[var(--r-lg)] flex items-center justify-center">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#041417" strokeWidth="2.5">
                 <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
               </svg>
             </div>
             <div className="flex flex-col items-center">
-              <span className="text-xl font-bold text-white">{copy.shell.dropHere}</span>
-              <span className="text-sm text-white/40">{copy.shell.dropHereHint}</span>
+              <span className="text-lg font-semibold text-[var(--ink-1)]">{copy.shell.dropHere}</span>
+              <span className="text-[13px] text-[var(--ink-3)]">{copy.shell.dropHereHint}</span>
             </div>
           </div>
         </div>
@@ -744,13 +879,13 @@ export default function StandaloneShell({ locale = 'en' }) {
 
       {/* Header */}
       {isHeaderVisible && (
-        <header className="flex-shrink-0 h-14 border-b border-white/[0.05] flex items-center justify-between px-4 bg-[#0a0a0b]/80 backdrop-blur-md z-50 gap-4">
+        <header className="flex-shrink-0 h-11 border-b border-[var(--line)] grid grid-cols-[1fr_auto_1fr] items-center px-3.5 bg-[rgba(8,10,12,0.92)] z-50 gap-3">
           {/* Left: Mobile menu toggle + Logo + Desktop Sidebar Toggle */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 min-w-0">
             {/* Mobile drawer toggle */}
             <button
               onClick={() => setIsMobileOpen(!isMobileOpen)}
-              className="md:hidden p-2 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-white transition-colors"
+              className="md:hidden p-1.5 rounded-[var(--r-md)] text-[var(--ink-3)] hover:bg-[var(--s3)] hover:text-[var(--ink-1)] transition-colors"
               aria-label={copy.shell.toggleNavMenu}
             >
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -764,7 +899,7 @@ export default function StandaloneShell({ locale = 'en' }) {
             <div className="hidden md:block relative group">
               <button
                 onClick={toggleSidebar}
-                className="flex items-center justify-center w-8 h-8 rounded-lg bg-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-colors border border-white/5"
+                className="flex items-center justify-center w-8 h-8 rounded-[var(--r-md)] text-[var(--ink-3)] hover:bg-[var(--s3)] hover:text-[var(--ink-1)] transition-colors"
                 aria-label={isSidebarCollapsed ? copy.shell.expandSidebar : copy.shell.collapseSidebar}
               >
                 <svg
@@ -782,65 +917,99 @@ export default function StandaloneShell({ locale = 'en' }) {
                 </svg>
               </button>
               {/* Custom Tooltip */}
-              <div className="absolute left-0 top-full mt-2 px-2.5 py-1 bg-[#121215]/95 backdrop-blur-md text-white text-[11px] font-medium rounded-md shadow-2xl border border-white/15 opacity-0 group-hover:opacity-100 pointer-events-none transition-all duration-200 z-50 whitespace-nowrap">
+              <div className="absolute left-0 top-full mt-2 px-2.5 py-1 bg-[var(--s2)] text-[var(--ink-2)] text-[11px] font-medium rounded-[var(--r-sm)] border border-[var(--line-strong)] opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity duration-150 z-50 whitespace-nowrap">
                 {isSidebarCollapsed ? copy.shell.expandSidebar : copy.shell.collapseSidebar}
               </div>
             </div>
 
             {/* Logo & Title */}
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 bg-[#22d3ee] rounded-lg flex items-center justify-center shadow-lg shadow-[#22d3ee]/20">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="black" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 bg-[var(--cyan)] rounded-[var(--r-md)] flex items-center justify-center">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#041417" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
                 </svg>
               </div>
-              <span className="text-sm font-bold tracking-tight hidden sm:block text-white">
+              <span className="text-[13px] font-semibold tracking-tight hidden sm:block text-[var(--ink-1)]">
                 {copy.shell.brand}
               </span>
             </div>
           </div>
 
           {/* Active Tab Breadcrumb Badge */}
-          <div className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.03] border border-white/[0.05] text-xs text-white/60">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#22d3ee]" />
-            <span className="font-medium text-white/80">
+          <div className="hidden lg:flex items-center gap-1.5 h-6 px-2.5 rounded-full bg-[var(--s2)] border border-[var(--line)] text-[11.5px] text-[var(--ink-2)] max-w-[220px]">
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--cyan)] flex-none" />
+            <span className="font-medium text-[var(--ink-1)] truncate">
               {tabLabel(activeTab) || copy.shell.studioFallback}
             </span>
           </div>
 
           {/* Right: Actions */}
-          <div className="flex-shrink-0 flex items-center gap-3">
+          <div className="flex-shrink-0 flex items-center justify-end gap-1 sm:gap-1.5">
+            <button
+              type="button"
+              onClick={() => { setCommandQuery(''); setCommandOpen(true); }}
+              aria-label={copy.shell.searchTools}
+              aria-haspopup="dialog"
+              aria-expanded={commandOpen}
+              title={copy.shell.searchTools}
+              className="flex h-8 w-8 items-center justify-center rounded-[var(--r-md)] text-[var(--ink-3)] transition-colors hover:bg-[var(--s3)] hover:text-[var(--ink-1)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cyan-hi)]"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+            </button>
+
+            <a
+              href={accountPath}
+              title={copy.shell.accountCenterLink}
+              aria-label={`${copy.shell.balanceLabel} ${creditsBalance ?? '—'} ${copy.shell.creditUnit}`}
+              className="hidden h-8 items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--s2)] px-2.5 text-[11px] text-[var(--ink-3)] transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--s3)] sm:flex"
+            >
+              <span>{copy.shell.balanceLabel}</span>
+              <span className="font-mono text-[12px] font-semibold tracking-[0.01em] text-[var(--cyan-hi)]" data-testid="header-credit-balance">{creditsBalance ?? '—'}</span>
+              <span>{copy.shell.creditUnit}</span>
+            </a>
+
+            <a
+              href={accountPath}
+              title={copy.shell.accountCenterLink}
+              className="hidden h-8 items-center gap-1.5 rounded-full px-2 text-[11.5px] text-[var(--ink-2)] transition-colors hover:bg-[var(--s3)] sm:flex"
+            >
+              <span className="h-1.5 w-1.5 flex-none rounded-full bg-[var(--cyan)]" aria-hidden="true" />
+              <span className="font-mono tabular-nums">{activeTaskCount}</span>
+              <span>{copy.shell.taskUnit}</span>
+            </a>
+
             <details ref={accountMenuRef} className="relative">
               <summary
                 aria-label={copy.account.menuLabel}
-                className="flex h-9 max-w-[220px] cursor-pointer list-none items-center gap-2 rounded-md border border-white/10 bg-white/5 px-2.5 text-[13px] font-semibold text-white/80 transition-colors hover:border-cyan-300/30 hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300 sm:px-3 [&::-webkit-details-marker]:hidden"
+                className="flex h-8 max-w-[200px] cursor-pointer list-none items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--s2)] px-2 text-[12px] font-medium text-[var(--ink-2)] transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--s3)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cyan-hi)] sm:px-2.5 [&::-webkit-details-marker]:hidden"
               >
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-cyan-300/20 bg-cyan-300/10 text-[11px] font-semibold text-cyan-100" aria-hidden="true">{currentUser?.email?.[0]?.toUpperCase() || 'U'}</span>
-                <span className="hidden max-w-[150px] truncate sm:inline">{currentUser?.email || copy.account.openCenter}</span>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--cyan)]/25 bg-[var(--cyan-wash)] text-[10px] font-semibold text-[var(--cyan-hi)]" aria-hidden="true">{currentUser?.email?.[0]?.toUpperCase() || 'U'}</span>
+                <span className="hidden max-w-[130px] truncate sm:inline">{currentUser?.email || copy.account.openCenter}</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
               </summary>
-              <div className="absolute right-0 top-full z-[120] mt-2 w-64 overflow-hidden rounded-lg border border-white/10 bg-[#0c0c0e] p-1.5 shadow-2xl">
-                <div className="border-b border-white/[0.07] px-3 py-2.5">
-                  <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-white/35">{copy.account.signedInAs}</p>
-                  <p className="mt-1 truncate text-xs text-white/75">{currentUser?.email}</p>
+              <div className="absolute right-0 top-full z-[120] mt-2 w-64 overflow-hidden rounded-[var(--r-lg)] border border-[var(--line-strong)] bg-[var(--s1)] p-1.5 shadow-xl">
+                <div className="border-b border-[var(--line)] px-3 py-2.5">
+                  <p className="text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--ink-3)]">{copy.account.signedInAs}</p>
+                  <p className="mt-1 truncate text-xs text-[var(--ink-2)]">{currentUser?.email}</p>
                 </div>
-                <a href={accountPath} className="mt-1 flex min-h-10 items-center rounded-md px-3 text-[13px] text-white/75 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300">{copy.account.openCenter}</a>
-                <button type="button" onClick={handleLogout} disabled={logoutStatus === 'busy'} className="flex min-h-10 w-full items-center rounded-md px-3 text-left text-[13px] text-white/60 transition-colors hover:bg-white/[0.06] hover:text-white disabled:cursor-wait disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300">{logoutStatus === 'busy' ? copy.account.signingOut : copy.account.signOut}</button>
-                {logoutStatus === 'error' && <p role="alert" className="px-3 pb-2 text-xs text-rose-200">{copy.account.signOutError}</p>}
+                <a href={accountPath} className="mt-1 flex min-h-10 items-center rounded-[var(--r-md)] px-3 text-[12.5px] text-[var(--ink-2)] transition-colors hover:bg-[var(--s3)] hover:text-[var(--ink-1)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cyan-hi)]">{copy.account.openCenter}</a>
+                <button type="button" onClick={handleLogout} disabled={logoutStatus === 'busy'} className="flex min-h-10 w-full items-center rounded-[var(--r-md)] px-3 text-left text-[12.5px] text-[var(--ink-3)] transition-colors hover:bg-[var(--s3)] hover:text-[var(--ink-1)] disabled:cursor-wait disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cyan-hi)]">{logoutStatus === 'busy' ? copy.account.signingOut : copy.account.signOut}</button>
+                {logoutStatus === 'error' && <p role="alert" className="px-3 pb-2 text-xs text-[var(--danger)]">{copy.account.signOutError}</p>}
               </div>
             </details>
 
-            <button
-              onClick={() => setShowSettings(true)}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-white/10 bg-white/5 text-[13px] font-bold text-white/80 hover:text-white hover:bg-white/10 hover:border-white/20 transition-colors"
-              aria-label={copy.shell.settings}
+            <label className="sr-only" htmlFor="studio-language">{copy.shell.language}</label>
+            <select
+              id="studio-language"
+              aria-label={copy.shell.language}
+              data-testid="language-selector"
+              value={locale}
+              onChange={handleLocaleChange}
+              className="h-8 max-w-[110px] cursor-pointer rounded-[var(--r-md)] border border-[var(--line)] bg-[var(--s2)] px-2 text-[12px] font-medium text-[var(--ink-2)] outline-none transition-colors hover:border-[var(--line-strong)] hover:text-[var(--ink-1)] focus-visible:border-[var(--cyan)]/50"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-              </svg>
-              <span className="hidden sm:inline">{copy.shell.settings}</span>
-            </button>
+              <option value="zh">中文</option>
+              <option value="en">English</option>
+            </select>
           </div>
         </header>
       )}
@@ -850,7 +1019,7 @@ export default function StandaloneShell({ locale = 'en' }) {
         {/* Mobile Backdrop Overlay */}
         {isMobileOpen && (
           <div 
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm z-40 md:hidden animate-fade-in"
+            className="fixed inset-0 bg-black/65 z-40 md:hidden animate-fade-in"
             onClick={() => setIsMobileOpen(false)}
           />
         )}
@@ -859,115 +1028,110 @@ export default function StandaloneShell({ locale = 'en' }) {
         {isHeaderVisible && (
           <aside
             className={`
-              fixed top-14 bottom-0 left-0 md:static md:h-full z-30 bg-[#0a0a0b]/95 backdrop-blur-md border-r border-white/[0.06] flex flex-col transition-all duration-300 ease-in-out flex-shrink-0 select-none
-              ${isMobileOpen ? 'translate-x-0 w-60 z-50' : '-translate-x-full md:translate-x-0'}
-              ${isSidebarCollapsed ? 'md:w-16' : 'md:w-52'}
+              fixed top-11 bottom-0 left-0 md:static md:h-full z-30 bg-[var(--s1)] border-r border-[var(--line)] flex flex-col transition-all duration-300 ease-in-out flex-shrink-0 select-none
+              ${isMobileOpen ? 'translate-x-0 w-[206px] z-50' : '-translate-x-full md:translate-x-0'}
+              ${isSidebarCollapsed ? 'md:w-16' : 'md:w-[206px]'}
             `}
           >
             <nav aria-label={copy.shell.studioNavigation} className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-none py-2 px-2">
-              <div className="space-y-1">
-                {NAVIGATION_CATEGORIES.map((category) => {
-                  const isCategoryActive = activeCategory?.id === category.id;
-                  const isCollapsed = isSidebarCollapsed && !isMobileOpen;
-                  const isCategoryOpen = !isCollapsed && expandedCategoryId === category.id;
-                  const categoryPanelId = `navigation-category-${category.id}`;
-                  const categoryLabelText = categoryLabel(category.id);
-
-                  return (
-                    <div key={category.id} className="relative">
+              {isRailCollapsed ? (
+                <div className="space-y-1">
+                  {NAVIGATION_CATEGORIES.map((category) => {
+                    const isCategoryActive = activeCategory?.id === category.id;
+                    const label = categoryLabel(category.id);
+                    return (
                       <button
+                        key={category.id}
                         type="button"
                         onClick={() => handleCategoryToggle(category.id)}
-                        aria-label={categoryLabelText}
-                        aria-expanded={isCategoryOpen}
-                        aria-controls={isCollapsed ? undefined : categoryPanelId}
-                        title={isCollapsed ? categoryLabelText : undefined}
-                        className={`
-                          group relative flex items-center rounded-xl transition-all duration-150 font-semibold
-                          ${isCollapsed ? 'h-11 w-11 justify-center mx-auto' : 'px-3 py-2.5 w-full gap-3 text-left'}
-                          ${isCategoryActive
-                            ? 'bg-gradient-to-r from-[#22d3ee]/15 to-purple-500/10 text-[#22d3ee] border border-[#22d3ee]/20 shadow-[0_0_15px_rgba(34,211,238,0.08)]'
-                            : isCategoryOpen
-                              ? 'bg-white/[0.06] text-white border border-white/[0.08]'
-                              : 'text-white/60 hover:text-white hover:bg-white/[0.04] border border-transparent'
-                          }
-                        `}
+                        aria-label={label}
+                        title={label}
+                        className={`relative mx-auto flex h-10 w-10 items-center justify-center rounded-[var(--r-md)] transition-colors duration-150 ${isCategoryActive ? 'bg-[var(--cyan-wash)] text-[var(--cyan)]' : 'text-[#58626b] hover:bg-[var(--s3)] hover:text-[var(--ink-2)]'}`}
                       >
                         {isCategoryActive && (
-                          <span className="absolute left-0 top-2 bottom-2 w-1 bg-gradient-to-b from-[#22d3ee] to-[#a855f7] rounded-r-full shadow-[0_0_8px_rgba(34,211,238,0.6)]" />
+                          <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-[var(--cyan)]" />
                         )}
-
-                        <span className={`flex-shrink-0 transition-colors ${isCategoryActive ? 'text-[#22d3ee]' : 'text-white/55 group-hover:text-white'}`}>
-                          {category.icon}
-                        </span>
-
-                        {!isCollapsed && (
-                          <>
-                            <span className="flex-1 min-w-0 text-[12px] leading-4 tracking-tight">
-                              {categoryLabelText}
-                            </span>
-                            <svg
-                              width="15"
-                              height="15"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              className={`flex-shrink-0 transition-transform duration-200 ${isCategoryOpen ? 'rotate-180' : ''}`}
-                              aria-hidden="true"
-                            >
-                              <path d="M6 9l6 6 6-6"/>
-                            </svg>
-                          </>
-                        )}
+                        {category.icon}
                       </button>
-
-                      {!isCollapsed && isCategoryOpen && (
-                        <div
-                          id={categoryPanelId}
-                          role="group"
-                          aria-label={`${categoryLabelText} ${copy.shell.toolsSuffix}`}
-                          className="mt-1 ml-2 pl-2 border-l border-white/[0.08] space-y-1 max-h-64 overflow-y-auto scrollbar-none"
+                    );
+                  })}
+                </div>
+              ) : (
+                <div>
+                  {NAVIGATION_CATEGORIES.map((category) => {
+                    const label = categoryLabel(category.id);
+                    const isOpen = Boolean(openCategories[category.id]);
+                    const panelId = `navigation-category-${category.id}`;
+                    return (
+                      <div key={category.id} className="first:mt-0 mt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCategoryToggle(category.id)}
+                          aria-expanded={isOpen}
+                          aria-controls={isOpen ? panelId : undefined}
+                          className="flex w-full items-center gap-1.5 px-2 pb-1.5 pt-2 text-left text-[11px] tracking-[0.02em] text-[var(--ink-3)] transition-colors hover:text-[var(--ink-2)]"
                         >
-                          {category.tabIds.map((tabId) => {
-                            const tab = TABS.find((item) => item.id === tabId);
-                            if (!tab) return null;
-                            const isActive = activeTab === tab.id;
+                          <span>{label}</span>
+                          <em className="font-mono text-[8.5px] not-italic tracking-[0.1em] text-[#4b555e]">{CATEGORY_TAG[category.id]}</em>
+                          <svg
+                            width="11"
+                            height="11"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                            className={`ml-auto text-[#5a646d] transition-transform duration-200 ${isOpen ? '' : '-rotate-90'}`}
+                          >
+                            <path d="m6 9 6 6 6-6" />
+                          </svg>
+                        </button>
+                        {isOpen && (
+                          <div
+                            id={panelId}
+                            role="group"
+                            aria-label={`${label} ${copy.shell.toolsSuffix}`}
+                            className="flex flex-col gap-px"
+                          >
+                            {category.tabIds.map((tabId) => {
+                              const tab = TABS.find((item) => item.id === tabId);
+                              if (!tab) return null;
+                              const isActive = activeTab === tab.id;
+                              return (
+                                <a
+                                  key={tab.id}
+                                  href={studioPath(tab.id)}
+                                  onClick={(event) => handleNavigationItemClick(event, tab.id)}
+                                  aria-current={isActive ? 'page' : undefined}
+                                  className={`
+                                    group relative flex h-[31px] items-center gap-2 whitespace-nowrap rounded-[var(--r-md)] px-2.5 text-[12.5px] transition-colors duration-150
+                                    ${isActive
+                                      ? 'bg-[var(--cyan-wash)] text-[var(--ink-1)]'
+                                      : 'text-[var(--ink-2)] hover:bg-[var(--s2)] hover:text-[var(--ink-1)]'
+                                    }
+                                  `}
+                                >
+                                  {isActive && (
+                                    <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-[var(--cyan)]" />
+                                  )}
+                                  <span className={`flex-none ${isActive ? 'text-[var(--cyan)]' : 'text-[#58626b] group-hover:text-[var(--ink-2)]'}`}>
+                                    {tab.icon}
+                                  </span>
+                                  <span className="truncate">{tabLabel(tab.id)}</span>
+                                </a>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
-                            return (
-                              <a
-                                key={tab.id}
-                                href={studioPath(tab.id)}
-                                onClick={(event) => handleNavigationItemClick(event, tab.id)}
-                                aria-current={isActive ? 'page' : undefined}
-                                className={`
-                                  group relative flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12px] font-medium transition-all duration-150
-                                  ${isActive
-                                    ? 'bg-[#22d3ee]/12 text-[#22d3ee] border border-[#22d3ee]/20'
-                                    : 'text-white/55 hover:text-white hover:bg-white/[0.04] border border-transparent'
-                                  }
-                                `}
-                              >
-                                {isActive && (
-                                  <span className="absolute -left-[11px] top-2 bottom-2 w-0.5 rounded-full bg-[#22d3ee] shadow-[0_0_7px_rgba(34,211,238,0.7)]" />
-                                )}
-                                <span className={`flex-shrink-0 ${isActive ? 'text-[#22d3ee]' : 'text-white/45 group-hover:text-white/80'}`}>
-                                  {tab.icon}
-                                </span>
-                                <span className="truncate">{tabLabel(tab.id)}</span>
-                              </a>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="mt-3 pt-3 space-y-1 border-t border-white/[0.07]">
+              <div className={`mt-2 border-t border-[var(--line)] pt-1.5 ${isRailCollapsed ? 'space-y-1' : 'flex flex-col gap-px'}`}>
                 {TOP_LEVEL_TABS.map((tab) => (
                   <a
                     key={tab.id}
@@ -975,23 +1139,23 @@ export default function StandaloneShell({ locale = 'en' }) {
                     onClick={(event) => handleNavigationItemClick(event, tab.id)}
                     aria-current={activeTab === tab.id ? 'page' : undefined}
                     aria-label={tabLabel(tab.id)}
-                    title={isSidebarCollapsed && !isMobileOpen ? tabLabel(tab.id) : undefined}
+                    title={isRailCollapsed ? tabLabel(tab.id) : undefined}
                     className={`
-                      group relative flex items-center rounded-xl transition-all duration-150 text-[13px] font-semibold
-                      ${isSidebarCollapsed && !isMobileOpen ? 'h-11 w-11 justify-center mx-auto' : 'px-3 py-2.5 w-full gap-3'}
+                      group relative flex items-center whitespace-nowrap rounded-[var(--r-md)] text-[12.5px] transition-colors duration-150
+                      ${isRailCollapsed ? 'mx-auto h-10 w-10 justify-center' : 'h-[31px] w-full gap-2 px-2.5'}
                       ${activeTab === tab.id
-                        ? 'bg-gradient-to-r from-[#22d3ee]/15 to-purple-500/10 text-[#22d3ee] border border-[#22d3ee]/20'
-                        : 'text-white/60 hover:text-white hover:bg-white/[0.04] border border-transparent'
+                        ? 'bg-[var(--cyan-wash)] text-[var(--ink-1)]'
+                        : 'text-[var(--ink-2)] hover:bg-[var(--s2)] hover:text-[var(--ink-1)]'
                       }
                     `}
                   >
                     {activeTab === tab.id && (
-                      <span className="absolute left-0 top-2 bottom-2 w-1 bg-gradient-to-b from-[#22d3ee] to-[#a855f7] rounded-r-full" />
+                      <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-[var(--cyan)]" />
                     )}
-                    <span className={`flex-shrink-0 ${activeTab === tab.id ? 'text-[#22d3ee]' : 'text-white/50 group-hover:text-white'}`}>
+                    <span className={`flex-none ${activeTab === tab.id ? 'text-[var(--cyan)]' : 'text-[#58626b] group-hover:text-[var(--ink-2)]'}`}>
                       {tab.icon}
                     </span>
-                    {(!isSidebarCollapsed || isMobileOpen) && (
+                    {!isRailCollapsed && (
                       <span className="truncate">{tabLabel(tab.id)}</span>
                     )}
                   </a>
@@ -1002,7 +1166,7 @@ export default function StandaloneShell({ locale = 'en' }) {
         )}
 
         {/* Studio Content */}
-        <div className="flex-1 min-h-0 h-full relative overflow-hidden bg-[#030303]">
+        <div className="flex-1 min-h-0 h-full relative overflow-hidden bg-[var(--bg)]" style={{ backgroundImage: 'radial-gradient(760px 260px at 50% -140px, rgba(34,211,238,.09), transparent 70%)' }}>
         {activeTab === 'assets' && <AssetsStudio key={`assets-${currentUser?.id || 'anonymous'}`} accountId={currentUser?.id || null} active locale={locale} />}
         <StudioPanel active={activeTab === 'image'}>
           <ImageStudio key={`image-studio-${currentUser?.id || 'anonymous'}`} apiKey={apiKey} accountId={currentUser?.id || null} locale={locale} droppedFiles={activeTab === 'image' ? droppedFiles : null} onFilesHandled={handleFilesHandled} onGenerationStart={makeGenerationStartCallback('image')} onGenerationEnd={makeGenerationEndCallback('image')} onGenerationComplete={makeSuccessCallback('image')} onGenerationError={makeErrorCallback('image')} />
@@ -1037,17 +1201,9 @@ export default function StandaloneShell({ locale = 'en' }) {
         <StudioPanel active={activeTab === 'marketing'}>
           <MarketingStudio apiKey={apiKey} locale={locale} droppedFiles={activeTab === 'marketing' ? droppedFiles : null} onFilesHandled={handleFilesHandled} onGenerationStart={makeGenerationStartCallback('marketing')} onGenerationEnd={makeGenerationEndCallback('marketing')} onGenerationComplete={makeSuccessCallback('marketing')} onGenerationError={makeErrorCallback('marketing')} />
         </StudioPanel>
-        <StudioPanel active={activeTab === 'workflows'}>
-          <WorkflowStudio
-            apiKey={apiKey}
-            isHeaderVisible={isHeaderVisible}
-            onToggleHeader={setIsHeaderVisible}
-            onGenerationStart={makeGenerationStartCallback('workflows')}
-            onGenerationEnd={makeGenerationEndCallback('workflows')}
-            onGenerationComplete={makeSuccessCallback('workflows')}
-            onGenerationError={makeErrorCallback('workflows')}
-          />
-        </StudioPanel>
+        {activeTab === 'workflows' && (
+          <BuiltinWorkflowStudio key={currentUser.id} locale={locale} />
+        )}
         <StudioPanel active={activeTab === 'agents'}>
           <AgentStudio apiKey={apiKey} locale={locale} isHeaderVisible={isHeaderVisible} onToggleHeader={setIsHeaderVisible} />
         </StudioPanel>
@@ -1080,12 +1236,76 @@ export default function StandaloneShell({ locale = 'en' }) {
       </div>
     </div>
 
+      {/* Command palette (Ctrl/Cmd+K) */}
+      {commandOpen && (
+        <div
+          className="fixed inset-0 z-[200] flex items-start justify-center bg-black/70 px-4 pt-[11vh]"
+          role="presentation"
+          onClick={() => { setCommandOpen(false); setCommandQuery(''); }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={copy.shell.searchTools}
+            className="w-full max-w-[540px] overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0c0f11] shadow-[0_30px_90px_rgba(0,0,0,0.7)]"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="border-b border-[var(--line)] p-2.5">
+              <label className="flex h-9 items-center gap-2 rounded-[10px] border border-[var(--line)] bg-[var(--s2)] px-2.5 text-[var(--ink-3)] focus-within:border-[var(--cyan)]/40">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+                <input
+                  ref={commandInputRef}
+                  type="text"
+                  value={commandQuery}
+                  onChange={(event) => {
+                    setCommandQuery(event.target.value);
+                    setCommandIndex(0);
+                  }}
+                  onKeyDown={handleCommandKeyDown}
+                  placeholder={copy.shell.searchPlaceholder}
+                  aria-label={copy.shell.searchPlaceholder}
+                  autoComplete="off"
+                  className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[var(--ink-1)] outline-none placeholder:text-[var(--ink-3)]"
+                />
+                <kbd className="rounded border border-[var(--line-strong)] bg-[var(--s1)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-3)]">Esc</kbd>
+              </label>
+            </div>
+            <div className="max-h-[60vh] overflow-y-auto p-1.5" role="listbox" aria-label={copy.shell.searchPlaceholder}>
+              {commandResults.length === 0 ? (
+                <p className="px-3 py-5 text-center text-xs text-[var(--ink-3)]">{copy.shell.noSearchResults}</p>
+              ) : commandResults.map((tab, index) => {
+                const isSelected = index === activeCommandIndex;
+                const category = getNavigationCategory(tab.id);
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onMouseEnter={() => setCommandIndex(index)}
+                    onClick={() => openToolFromCommand(tab.id)}
+                    className={`relative flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left text-[12.5px] transition-colors ${isSelected ? 'bg-[var(--s3)] text-[var(--ink-1)]' : 'text-[var(--ink-2)] hover:bg-[var(--s3)] hover:text-[var(--ink-1)]'}`}
+                  >
+                    <span className="flex-none text-[var(--ink-3)]">{tab.icon}</span>
+                    <span className="truncate">{tabLabel(tab.id)}</span>
+                    <span className="ml-auto font-mono text-[9px] tracking-[0.05em] text-[var(--ink-3)]">{category ? CATEGORY_TAG[category.id] : ''}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex justify-between gap-2.5 border-t border-[var(--line)] px-3 py-2 font-mono text-[9.5px] tracking-[0.03em] text-[var(--ink-3)]">
+              <span>{copy.shell.searchFooter}</span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Global generation activity and notification stack */}
       {(activeGenerations.length > 0 || notifications.length > 0) && (
         <div
           aria-live="polite"
           aria-label={copy.notifications.ariaLabel}
-          className="fixed top-16 right-5 z-[200] flex max-h-[calc(100vh-80px)] w-[340px] max-w-[calc(100vw-32px)] flex-col gap-2 overflow-x-hidden overflow-y-auto global-notif-stack pointer-events-none"
+          className="fixed top-12 right-4 z-[200] flex max-h-[calc(100vh-72px)] w-[320px] max-w-[calc(100vw-32px)] flex-col gap-2 overflow-x-hidden overflow-y-auto global-notif-stack pointer-events-none"
           data-testid="global-notification-stack"
         >
           {activeGenerations.map((generation) => (
@@ -1093,16 +1313,16 @@ export default function StandaloneShell({ locale = 'en' }) {
               key={generation.tabId}
               role="status"
               data-generation-tab={generation.tabId}
-              className="pointer-events-auto flex items-center gap-3 rounded-xl border border-cyan-500/40 bg-white px-3.5 py-3 text-[13px] text-zinc-900 shadow-[0_10px_30px_rgba(0,0,0,0.15)]"
+              className="pointer-events-auto flex items-center gap-2.5 rounded-[11px] border border-[var(--line-strong)] border-l-2 border-l-[var(--cyan)] bg-[var(--s2)] px-3 py-2.5 text-[12.5px] text-[var(--ink-1)] shadow-lg"
               data-testid="generation-activity"
             >
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-cyan-400/40 bg-cyan-50">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--r-md)] border border-[var(--cyan)]/25 bg-[var(--cyan-wash)]">
                 <span
-                  className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-cyan-600/30 border-t-cyan-600"
+                  className="h-3 w-3 animate-spin rounded-full border-2 border-[var(--line-strong)] border-t-[var(--cyan)]"
                   aria-hidden="true"
                 />
               </span>
-              <p className="min-w-0 flex-1 font-semibold leading-5 text-zinc-900">
+              <p className="min-w-0 flex-1 font-medium leading-5 text-[var(--ink-1)]">
                 {generation.label} {copy.notifications.generating}
                 {generation.count > 1 ? ` (${generation.count})` : ''}
               </p>
@@ -1115,17 +1335,17 @@ export default function StandaloneShell({ locale = 'en' }) {
               role={notif.type === 'error' ? 'alert' : 'status'}
               data-notification-type={notif.type}
               data-notification-tab={notif.tabId}
-              className="pointer-events-auto flex items-start gap-3 rounded-xl border bg-white px-3.5 py-3 text-[13px] text-zinc-900 shadow-[0_10px_30px_rgba(0,0,0,0.15)]"
+              className="pointer-events-auto flex items-start gap-2.5 rounded-[11px] border border-[var(--line-strong)] bg-[var(--s2)] px-3 py-2.5 text-[12.5px] text-[var(--ink-1)] shadow-lg"
               style={{
-                borderColor: notif.type === 'success' ? 'rgba(6,182,212,0.4)' : 'rgba(239,68,68,0.4)',
+                borderLeft: `2.5px solid ${notif.type === 'success' ? 'var(--cyan)' : 'var(--danger)'}`,
                 animation: 'slideInRight 280ms cubic-bezier(0.16,1,0.3,1) forwards',
               }}
             >
               <span
-                className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--r-md)] border ${
                   notif.type === 'success'
-                    ? 'border-cyan-400/40 bg-cyan-50 text-cyan-600'
-                    : 'border-red-400/40 bg-red-50 text-red-600'
+                    ? 'border-[var(--cyan)]/25 bg-[var(--cyan-wash)] text-[var(--cyan-hi)]'
+                    : 'border-[var(--danger)]/30 bg-[var(--danger)]/10 text-[var(--danger)]'
                 }`}
               >
                 {notif.type === 'success' ? (
@@ -1142,20 +1362,20 @@ export default function StandaloneShell({ locale = 'en' }) {
               </span>
 
               <div className="min-w-0 flex-1">
-                <p className="font-semibold leading-5 text-zinc-900">
+                <p className="font-medium leading-5 text-[var(--ink-1)]">
                   {notif.label}
-                  <span className="font-normal text-zinc-500">
+                  <span className="font-normal text-[var(--ink-3)]">
                     {' '}
                     {notif.type === 'success' ? copy.notifications.generationComplete : copy.notifications.generationFailed}
                   </span>
                 </p>
                 {notif.type === 'error' && notif.message && (
-                  <p className="mt-0.5 line-clamp-2 text-[12px] font-medium leading-4 text-red-600" title={typeof notif.message === 'string' ? notif.message : String(notif.message?.message || notif.message)}>
+                  <p className="mt-0.5 line-clamp-2 text-[11.5px] font-normal leading-4 text-[var(--danger)]" title={typeof notif.message === 'string' ? notif.message : String(notif.message?.message || notif.message)}>
                     {typeof notif.message === 'string' ? notif.message : String(notif.message?.message || notif.message)}
                   </p>
                 )}
                 {notif.type === 'success' && (
-                  <p className="mt-0.5 text-[12px] leading-4 text-zinc-500">
+                  <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--ink-3)]">
                     {copy.notifications.resultReady}
                   </p>
                 )}
@@ -1163,7 +1383,7 @@ export default function StandaloneShell({ locale = 'en' }) {
                   <button
                     type="button"
                     onClick={() => handleOpenNotification(notif)}
-                    className="mt-1.5 text-[11px] font-bold text-cyan-600 transition-colors hover:text-cyan-700"
+                    className="mt-1 text-[11px] font-semibold text-[var(--cyan-hi)] transition-colors hover:text-[var(--cyan)]"
                     aria-label={copy.notifications.openResult.replace('{label}', notif.label)}
                   >
                     {copy.notifications.open}
@@ -1174,7 +1394,7 @@ export default function StandaloneShell({ locale = 'en' }) {
               <button
                 type="button"
                 onClick={() => dismissNotification(notif.id)}
-                className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus:outline-none focus:ring-1 focus:ring-zinc-300"
+                className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--ink-3)] transition-colors hover:bg-[var(--s3)] hover:text-[var(--ink-1)] focus:outline-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--cyan-hi)]"
                 aria-label={copy.notifications.dismissNotification}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -1201,38 +1421,6 @@ export default function StandaloneShell({ locale = 'en' }) {
         }
       `}</style>
 
-      {/* Settings Modal */}
-      {showSettings && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 animate-fade-in-up">
-          <div className="bg-[#0a0a0a] border border-white/10 rounded-xl p-8 w-full max-w-sm shadow-2xl">
-            <h2 className="text-white font-bold text-lg mb-2">{copy.settingsModal.title}</h2>
-            <p className="text-white/40 text-[13px] mb-8">
-              {copy.settingsModal.subtitle}
-            </p>
-
-            <div className="space-y-4 mb-8">
-              <div className="bg-white/5 border border-white/[0.03] rounded-md p-4">
-                <label className="block text-xs font-bold text-white/30 mb-2">
-                   {copy.settingsModal.activeApiKey}
-                </label>
-                <div className="text-[13px] font-mono text-white/80">
-                  {/* 阶段 4.5.3：浏览器不持有凭据，因此不再显示任何密钥片段 */}
-                  server-side only
-                </div>
-              </div>
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                onClick={() => setShowSettings(false)}
-                className="flex-1 h-10 rounded-md bg-white/5 text-white/80 hover:bg-white/10 text-xs font-semibold transition-all border border-white/5"
-              >
-                {copy.settingsModal.close}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

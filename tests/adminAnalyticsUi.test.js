@@ -13,11 +13,11 @@ const { loadAdminAnalytics, adaptAdminAnalytics, formatCreditTenths } = require(
 const { createAdminAnalyticsReadService } = require('../lib/server/adminAnalyticsRead');
 
 const root = path.resolve(__dirname, '..');
-function load(overrides = {}) {
-  const source = fs.readFileSync(path.join(root, 'components/AdminAnalytics.js'), 'utf8');
+function load(overrides = {}, file = 'components/AdminAnalytics.js') {
+  const source = fs.readFileSync(path.join(root, file), 'utf8');
   const code = transformSync(source, { loader: 'jsx', format: 'cjs', jsx: 'automatic' }).code;
   const loaded = { exports: {} };
-  vm.runInNewContext('(function(require,module,exports){' + code + '\n})', {})((id) => {
+  vm.runInNewContext('(function(require,module,exports){' + code + '\n})', { AbortController })((id) => {
     if (overrides[id]) return overrides[id];
     if (id === '@/lib/adminAnalyticsData') return { loadAdminAnalytics };
     return require(id);
@@ -42,7 +42,8 @@ test('固定 mock 与真实读取服务返回投影及全部元数据契约一�
   });
   const result = await service.read(new URLSearchParams({ from: mock.window.from, to: mock.window.to }));
   assert.deepEqual(mock, result);
-  assert.deepEqual(await loadAdminAnalytics(), adaptAdminAnalytics(result, 'mock'));
+  const data = await loadAdminAnalytics({ fetcher: async () => Response.json({ data: result, requestId: 'analytics-test' }) });
+  assert.deepEqual(data, adaptAdminAnalytics(result, 'api'));
 });
 
 test('演示汇总自洽，包含三类未归类、零消耗、仅结算用户且不含邮箱资料', () => {
@@ -66,16 +67,36 @@ test('演示汇总自洽，包含三类未归类、零消耗、仅结算用户�
   assert.deepEqual(readAdminAnalyticsMock(), data);
 });
 
-test('适配入口可直接替换异步真实读取，不改排序、不吞错误或回退 mock', async () => {
+test('真实分析入口发起同源 GET，读取响应 data 并保持榜单排序', async () => {
   const raw = readAdminAnalyticsMock();
-  const data = await loadAdminAnalytics({ read: async () => raw, source: 'api' });
+  const { signal } = new AbortController();
+  let calls = 0;
+  const data = await loadAdminAnalytics({ signal, fetcher: async (url, options) => {
+    calls++;
+    assert.equal(url, '/api/admin/analytics');
+    assert.deepEqual(options, { method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal });
+    return Response.json({ data: { ...raw, source: 'mock' }, requestId: 'analytics-test' });
+  } });
+  assert.equal(calls, 1);
   assert.equal(data.source, 'api');
   assert.equal(data.users[1].settledCredits, '0.0');
   assert.deepEqual(data.users.map(row => row.userId), raw.users.map(row => row.userId));
   assert.ok(BigInt(data.users[2].settledTenths) > BigInt(data.users[1].settledTenths));
+});
+
+test('HTTP、网络、JSON 与结构错误均拒绝，不回退演示数据', async () => {
+  const raw = readAdminAnalyticsMock();
+  const read = response => loadAdminAnalytics({ fetcher: async () => response });
+  for (const status of [401, 403, 503]) {
+    await assert.rejects(read({ ok: false, status, json: () => assert.fail('不得读取错误正文') }), /ADMIN_ANALYTICS_UNAVAILABLE/);
+  }
   const error = new Error('读取失败');
-  await assert.rejects(loadAdminAnalytics({ read: async () => { throw error; }, source: 'api' }), value => value === error);
-  assert.throws(() => adaptAdminAnalytics({ ...raw, unitVersion: 'unknown' }, 'mock'), /积分单位/);
+  await assert.rejects(loadAdminAnalytics({ fetcher: async () => { throw error; } }), value => value === error);
+  await assert.rejects(read(new Response('not JSON')), SyntaxError);
+  for (const data of [null, {}, { ...raw, window: undefined }, { ...raw, unclassified: {} }]) {
+    await assert.rejects(read(Response.json({ data })), /ADMIN_ANALYTICS_DATA_INVALID/);
+  }
+  await assert.rejects(read(Response.json({ data: { ...raw, unitVersion: 'unknown' } })), /积分单位/);
   assert.throws(() => adaptAdminAnalytics(raw), /来源必须明确/);
 });
 
@@ -97,7 +118,7 @@ test('积分超过 Number 安全范围及 bigint 上限仍精确，条形宽度�
 
 test('真实 JSX 离线渲染醒目 Mock、固定窗口、横条、用户表、未归类及口径，无假筛选入口', async () => {
   const { AdminAnalyticsView } = load();
-  const html = renderToStaticMarkup(React.createElement(AdminAnalyticsView, { data: await loadAdminAnalytics() }));
+  const html = renderToStaticMarkup(React.createElement(AdminAnalyticsView, { data: adaptAdminAnalytics(readAdminAnalyticsMock(), 'mock') }));
   for (const text of ['演示数据 / Mock，非真实运营结果', '演示窗口', '2026-10-01', '2026-11-01', '模型任务数排名', '用户使用量排名', 'taskCount', '不按结算积分排序', '未归类汇总', '零消耗不代表免费', 'attemptCount 为 null', '252.0 credit', '180.1', '69.9', '0.0', '2.0', '用户资料不可用']) assert.ok(html.includes(text), text);
   assert.equal((html.match(/Mock · 演示数据/g) || []).length, 3);
   assert.match(html, /width:100%/);
@@ -118,7 +139,24 @@ test('空响应显示空态而非示例，API 来源不会误标成 mock', () =>
   assert.doesNotMatch(html, /演示用户|演示窗口|Mock/);
 });
 
-for (const outcome of ['ready', 'error', 'unmount']) {
+test('无语言前缀的后台路由渲染共享分析组件', async () => {
+  const analytics = load();
+  const unused = () => assert.fail('进入了非分析模块');
+  const rootPage = load({
+    'next/navigation': { notFound: unused }, '@/components/AdminShell': { AdminPendingPage: unused },
+    '@/components/AdminAnalytics': analytics, '@/components/AdminModels': unused,
+    '@/components/AdminProviders': unused, '@/components/AdminPricing': unused,
+    '@/components/AdminTasks': unused,
+    '@/components/AdminBilling': unused,
+    '@/components/AdminAudit': unused,
+    '@/components/AdminSettings': unused,
+  }, 'app/admin/[module]/page.js');
+  const element = await rootPage.default({ params: Promise.resolve({ module: 'analytics' }) });
+  assert.equal(element.type, analytics.default);
+  assert.match(renderToStaticMarkup(element), /正在加载使用分析数据/);
+});
+
+for (const outcome of ['ready', 'error', 'unmount-resolve', 'unmount-reject']) {
   test(`实际页面加载生命周期 ${outcome}，不提前渲染或在卸载后写入`, async () => {
     let state;
     let effect;
@@ -127,20 +165,32 @@ for (const outcome of ['ready', 'error', 'unmount']) {
     let reject;
     const pending = new Promise((yes, no) => { resolve = yes; reject = no; });
     const hooks = { ...React, useState(initial) { state ??= initial; return [state, next => { state = next; writes++; }]; }, useEffect(run) { effect = run; } };
-    const Page = load({ react: hooks, '@/lib/adminAnalyticsData': { loadAdminAnalytics: () => pending } }).default;
+    let signal;
+    const Page = load({ react: hooks, '@/lib/adminAnalyticsData': { loadAdminAnalytics: options => {
+      signal = options.signal;
+      return loadAdminAnalytics({ ...options, fetcher: () => pending });
+    } } }).default;
     const render = () => renderToStaticMarkup(Page());
-    assert.match(render(), /正在加载演示分析数据/);
+    assert.match(render(), /正在加载使用分析数据/);
     assert.doesNotMatch(render(), /模型任务数排名/);
     const cleanup = effect();
-    if (outcome === 'unmount') cleanup();
-    if (outcome === 'error') reject(new Error('不应显示的内部异常'));
-    else resolve(await loadAdminAnalytics());
+    const unmounted = outcome.startsWith('unmount');
+    assert.equal(signal.aborted, false);
+    if (unmounted) cleanup();
+    assert.equal(signal.aborted, unmounted);
+    if (outcome === 'error') resolve(Response.json({ error: '不应显示的内部异常' }, { status: 503 }));
+    else if (outcome === 'unmount-reject') reject(new Error('请求已取消'));
+    else resolve(Response.json({ data: readAdminAnalyticsMock() }));
     await new Promise(done => setImmediate(done));
-    if (outcome === 'ready') assert.match(render(), /演示数据 \/ Mock/);
+    if (outcome === 'ready') {
+      assert.match(render(), /使用分析 · 真实 API 数据/);
+      assert.match(render(), /模型任务数排名/);
+      assert.doesNotMatch(render(), /演示|Mock/);
+    }
     if (outcome === 'error') {
       assert.match(render(), /分析数据暂时不可用/);
       assert.doesNotMatch(render(), /模型任务数排名|不应显示的内部异常/);
     }
-    if (outcome === 'unmount') assert.equal(writes, 0);
+    if (unmounted) assert.equal(writes, 0);
   });
 }

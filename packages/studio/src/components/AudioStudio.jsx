@@ -50,7 +50,7 @@ const VolumeMuteIcon = () => (
   </svg>
 );
 
-const MusicIcon = ({ className = "text-[#22d3ee]" }) => (
+const MusicIcon = ({ className = "text-primary" }) => (
   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
     <path d="M9 18V5l12-2v13" />
     <circle cx="6" cy="18" r="3" />
@@ -166,14 +166,14 @@ function AudioFileUploader({ label, value, onChange, apiKey, copy = en }) {
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <label className="text-xs font-bold text-zinc-200 uppercase tracking-wider">
+        <label className="text-xs font-bold text-ink-1 uppercase tracking-wider">
           {label}
         </label>
         {uploadState === UPLOAD_STATE.READY && (
           <button
             type="button"
             onClick={clearFile}
-            className="text-xs font-bold text-red-400 hover:text-red-300 transition-colors uppercase tracking-wider flex items-center gap-1.5"
+            className="text-xs font-bold text-danger hover:text-danger transition-colors uppercase tracking-wider flex items-center gap-1.5"
           >
             <TrashIcon /> {copy.uploader.clear}
           </button>
@@ -188,10 +188,10 @@ function AudioFileUploader({ label, value, onChange, apiKey, copy = en }) {
         onDrop={handleDrop}
         className={`relative border rounded p-4 transition-all duration-300 flex items-center gap-3.5 cursor-pointer ${
           isDragging
-            ? "border-primary bg-primary/15 shadow-[0_0_15px_rgba(34,211,238,0.15)]"
+            ? "border-primary bg-primary/15"
             : uploadState === UPLOAD_STATE.READY
-            ? "border-primary/60 bg-primary/10 shadow-[0_0_15px_rgba(34,211,238,0.05)]"
-            : "border-zinc-700 bg-zinc-900 hover:bg-zinc-850 hover:border-primary/50"
+            ? "border-primary/60 bg-primary/10"
+            : "border-line-strong bg-surface-2 hover:bg-line-strong hover:border-primary/50"
         }`}
       >
         <input
@@ -204,14 +204,14 @@ function AudioFileUploader({ label, value, onChange, apiKey, copy = en }) {
 
         {uploadState === UPLOAD_STATE.IDLE && (
           <>
-            <div className="w-10 h-10 rounded bg-zinc-800 flex items-center justify-center text-zinc-200 border border-zinc-700/50">
+            <div className="w-10 h-10 rounded bg-surface-3 flex items-center justify-center text-ink-1 border border-line-strong/50">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
               </svg>
             </div>
             <div className="text-left">
-              <div className="text-xs font-bold text-white">{copy.uploader.uploadPrompt}</div>
-              <div className="text-[11px] text-zinc-300 font-medium mt-0.5">{copy.uploader.uploadHint}</div>
+              <div className="text-xs font-bold text-ink-1">{copy.uploader.uploadPrompt}</div>
+              <div className="text-[11px] text-ink-2 font-medium mt-0.5">{copy.uploader.uploadHint}</div>
             </div>
           </>
         )}
@@ -219,11 +219,11 @@ function AudioFileUploader({ label, value, onChange, apiKey, copy = en }) {
         {uploadState === UPLOAD_STATE.UPLOADING && (
           <div className="w-full flex items-center gap-4">
             <div className="flex-1">
-              <div className="flex justify-between text-xs text-white/95 mb-1.5 font-bold">
+              <div className="flex justify-between text-xs text-ink-1 mb-1.5 font-bold">
                 <span>{copy.uploader.uploading}</span>
                 <span>{progress}%</span>
               </div>
-              <div className="h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+              <div className="h-1.5 bg-surface-3 rounded-full overflow-hidden">
                 <div className="h-full bg-primary transition-all duration-300" style={{ width: `${progress}%` }} />
               </div>
             </div>
@@ -236,7 +236,7 @@ function AudioFileUploader({ label, value, onChange, apiKey, copy = en }) {
               <MusicIcon className="text-primary" />
             </div>
             <div className="text-left flex-1 min-w-0">
-              <div className="text-xs font-bold text-white truncate">{fileName}</div>
+              <div className="text-xs font-bold text-ink-1 truncate">{fileName}</div>
               <div className="text-[11px] text-primary font-bold mt-0.5">{copy.uploader.ready}</div>
             </div>
           </>
@@ -262,7 +262,7 @@ function AudioListUploader({ label, value = [], onChange, apiKey, maxItems = 2, 
 
   return (
     <div className="space-y-4">
-      <label className="block text-xs font-bold text-zinc-200 uppercase tracking-wider">
+      <label className="block text-xs font-bold text-ink-1 uppercase tracking-wider">
         {label} {copy.uploader.maxSuffix.replace('{max}', maxItems)}
       </label>
       <div className="space-y-3">
@@ -418,7 +418,7 @@ function PremiumAudioPlayer({ url, title, copy = en }) {
   };
 
   return (
-    <div className="w-full bg-zinc-900 border border-zinc-700/80 rounded p-6 shadow-3xl space-y-6 backdrop-blur-md">
+    <div className="w-full bg-surface-2 border border-line-strong/80 rounded p-6 shadow-3xl space-y-6">
       <audio
         ref={audioRef}
         src={url}
@@ -429,12 +429,12 @@ function PremiumAudioPlayer({ url, title, copy = en }) {
       />
 
       {/* Visualizer and Track Details */}
-      <div className="flex flex-col items-center justify-center py-6 relative rounded bg-black/60 overflow-hidden border border-zinc-800">
+      <div className="flex flex-col items-center justify-center py-6 relative rounded bg-black/60 overflow-hidden border border-line">
         <div className="flex items-center gap-1.5 h-12 mb-4 justify-center">
           {visualizerHeights.map((h, i) => (
             <div
               key={i}
-              className="w-1.5 rounded-full bg-gradient-to-t from-primary to-[#a855f7] transition-all duration-100"
+              className="w-1.5 rounded-full bg-primary transition-all duration-100"
               style={{ height: `${h}px` }}
             />
           ))}
@@ -443,7 +443,7 @@ function PremiumAudioPlayer({ url, title, copy = en }) {
           <span className="text-xs font-black text-primary uppercase tracking-[0.2em] block mb-1">
             {copy.player.nowPlaying}
           </span>
-          <p className="text-white font-bold text-base truncate max-w-xs">{title || copy.player.defaultTitle}</p>
+          <p className="text-ink-1 font-bold text-base truncate max-w-xs">{title || copy.player.defaultTitle}</p>
         </div>
       </div>
 
@@ -451,26 +451,26 @@ function PremiumAudioPlayer({ url, title, copy = en }) {
       <div className="space-y-4">
         {/* Progress bar */}
         <div className="flex items-center gap-3">
-          <span className="text-xs font-bold text-zinc-200 w-10 text-right">
+          <span className="text-xs font-bold text-ink-1 w-10 text-right">
             {formatTime(currentTime)}
           </span>
           
           <div
             ref={progressBarRef}
             onClick={handleScrub}
-            className="flex-1 h-2 bg-zinc-700 hover:bg-zinc-650 rounded-full cursor-pointer relative group transition-colors"
+            className="flex-1 h-2 bg-line-strong hover:bg-line-strong rounded-full cursor-pointer relative group transition-colors"
           >
             <div 
               className="absolute left-0 top-0 bottom-0 bg-primary rounded-full group-hover:bg-primary/95 transition-all"
               style={{ width: `${(currentTime / (duration || 1)) * 100}%` }}
             />
             <div 
-              className="absolute w-3.5 h-3.5 bg-white rounded-full -top-[3px] shadow-glow opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
+              className="absolute w-3.5 h-3.5 bg-white rounded-full -top-[3px] opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
               style={{ left: `calc(${(currentTime / (duration || 1)) * 100}% - 7px)` }}
             />
           </div>
 
-          <span className="text-xs font-bold text-zinc-200 w-10 text-left">
+          <span className="text-xs font-bold text-ink-1 w-10 text-left">
             {formatTime(duration)}
           </span>
         </div>
@@ -481,7 +481,7 @@ function PremiumAudioPlayer({ url, title, copy = en }) {
           <div className="flex items-center gap-2 group/volume w-24">
             <button
               onClick={toggleMute}
-              className="p-2 bg-zinc-800/80 border border-zinc-700 hover:bg-zinc-700 rounded text-zinc-200 hover:text-white transition-all"
+              className="p-2 bg-surface-3/80 border border-line-strong hover:bg-line-strong rounded text-ink-1 hover:text-ink-1 transition-all"
               title={copy.player.muteUnmute}
               type="button"
             >
@@ -494,14 +494,14 @@ function PremiumAudioPlayer({ url, title, copy = en }) {
               step="0.05"
               value={isMuted ? 0 : volume}
               onChange={handleVolumeChange}
-              className="w-16 h-1 bg-zinc-700 rounded appearance-none cursor-pointer accent-primary hover:bg-zinc-600 transition-all opacity-0 group-hover/volume:opacity-100"
+              className="w-16 h-1 bg-line-strong rounded appearance-none cursor-pointer accent-primary hover:bg-line-strong transition-all opacity-0 group-hover/volume:opacity-100"
             />
           </div>
 
           {/* Main Play/Pause Button */}
           <button
             onClick={togglePlay}
-            className="w-12 h-12 bg-primary hover:bg-white text-black rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-all shadow-glow"
+            className="w-12 h-12 bg-primary hover:bg-white text-cyan-ink rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-all"
             title={isPlaying ? copy.player.pause : copy.player.play}
             type="button"
           >
@@ -511,7 +511,7 @@ function PremiumAudioPlayer({ url, title, copy = en }) {
           {/* Download Button */}
           <button
             onClick={downloadAudio}
-            className="px-4 py-2 bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-700 rounded text-xs font-bold text-white flex items-center gap-2 hover:border-primary/45 transition-all"
+            className="px-4 py-2 bg-surface-3/80 hover:bg-line-strong border border-line-strong rounded text-xs font-bold text-ink-1 flex items-center gap-2 hover:border-primary/45 transition-all"
             title={copy.player.download}
             type="button"
           >
@@ -758,22 +758,22 @@ export default function AudioStudio({
   };
 
   return (
-    <div className="w-full h-full flex bg-app-bg text-white overflow-hidden relative">
+    <div className="w-full h-full flex flex-col lg:flex-row bg-app-bg text-ink-1 overflow-hidden relative">
       
       {/* ─── LEFT CONFIGURATION SIDEBAR ─── */}
-      <div ref={sidebarRef} className="w-full lg:w-[400px] border-r border-zinc-900 flex flex-col bg-zinc-950/40 backdrop-blur-lg flex-shrink-0 z-30">
-        <div className="p-6 overflow-y-auto flex-1 custom-scrollbar space-y-6 pb-24">
+      <div ref={sidebarRef} className="w-full min-h-0 flex-1 lg:h-full lg:w-[400px] lg:flex-none border-r border-line flex flex-col bg-surface-1/40 z-30">
+        <div className="min-h-0 p-4 lg:p-6 overflow-y-auto flex-1 custom-scrollbar space-y-6 pb-4 lg:pb-24">
           
           {/* Model Selector */}
           <div className="space-y-2 relative">
-            <label className="text-xs font-bold text-zinc-300 uppercase tracking-wider block">
+            <label className="text-xs font-bold text-ink-2 uppercase tracking-wider block">
               {copy.sidebar.modelLabel}
             </label>
             <button
               ref={modelBtnRef}
               type="button"
               onClick={() => setOpenDropdown(!openDropdown)}
-              className="w-full bg-zinc-900 border border-zinc-700 rounded px-4 py-3.5 text-sm text-left font-bold text-white flex items-center justify-between hover:bg-zinc-850 hover:border-primary/50 transition-all"
+              className="w-full bg-surface-2 border border-line-strong rounded px-4 py-3.5 text-sm text-left font-bold text-ink-1 flex items-center justify-between hover:bg-line-strong hover:border-primary/50 transition-all"
             >
               <span>{selectedModel?.name ?? copy.sidebar.selectModel}</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={`transition-transform duration-200 ${openDropdown ? 'rotate-180' : ''}`}>
@@ -782,7 +782,7 @@ export default function AudioStudio({
             </button>
 
             {openDropdown && (
-              <div className="absolute left-0 right-0 mt-2 z-50 bg-[#161618] border border-zinc-700 rounded shadow-3xl max-h-60 overflow-y-auto custom-scrollbar p-1.5">
+              <div className="absolute left-0 right-0 mt-2 z-50 bg-surface-2 border border-line-strong rounded shadow-3xl max-h-60 overflow-y-auto custom-scrollbar p-1.5">
                 {audioModels.map((model) => (
                   <button
                     key={model.id}
@@ -792,12 +792,12 @@ export default function AudioStudio({
                       setOpenDropdown(false);
                     }}
                     className={`w-full text-left px-4 py-2.5 rounded text-xs font-bold transition-all flex flex-col gap-1.5 border ${
-                      model.id === selectedModelId ? "text-primary bg-primary/10 border-primary/20" : "text-zinc-200 border-transparent hover:bg-zinc-900 hover:text-white"
+                      model.id === selectedModelId ? "text-primary bg-primary/10 border-primary/20" : "text-ink-1 border-transparent hover:bg-surface-2 hover:text-ink-1"
                     }`}
                   >
                     <span>{model.name}</span>
                     {model.description && (
-                      <span className="text-[10px] text-zinc-300 truncate max-w-[320px] font-normal">
+                      <span className="text-[10px] text-ink-2 truncate max-w-[320px] font-normal">
                         {model.description}
                       </span>
                     )}
@@ -811,7 +811,7 @@ export default function AudioStudio({
           {selectedModel?.description && (
             <div className="">
               <span className="text-[10px] font-bold text-primary uppercase tracking-wider block mb-1.5">{copy.sidebar.descriptionLabel}</span>
-              <p className="text-zinc-400 text-xs leading-relaxed font-semibold">{selectedModel.description}</p>
+              <p className="text-ink-3 text-xs leading-relaxed font-semibold">{selectedModel.description}</p>
             </div>
           )}
 
@@ -850,13 +850,13 @@ export default function AudioStudio({
               // Boolean Toggles
               if (schema.type === "boolean") {
                 return (
-                  <div key={key} className="flex items-center justify-between bg-zinc-900 border border-zinc-700/80 rounded p-4 transition-all hover:border-zinc-600">
+                  <div key={key} className="flex items-center justify-between bg-surface-2 border border-line-strong/80 rounded p-4 transition-all hover:border-line-strong">
                     <div className="flex-1 pr-4">
-                      <span className="block text-xs font-bold text-white tracking-tight">
+                      <span className="block text-xs font-bold text-ink-1 tracking-tight">
                         {schema.title || key}
                       </span>
                       {schema.description && (
-                        <span className="block text-[11px] text-zinc-300 leading-normal mt-1">
+                        <span className="block text-[11px] text-ink-2 leading-normal mt-1">
                           {schema.description}
                         </span>
                       )}
@@ -865,7 +865,7 @@ export default function AudioStudio({
                       type="button"
                       onClick={() => setParams(prev => ({ ...prev, [key]: !prev[key] }))}
                       className={`w-11 h-6 rounded-full p-1 transition-all duration-300 relative shrink-0 ${
-                        params[key] ? "bg-primary" : "bg-zinc-800"
+                        params[key] ? "bg-primary" : "bg-surface-3"
                       }`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-black shadow-md transform transition-all duration-300 ${
@@ -880,7 +880,7 @@ export default function AudioStudio({
                 const isOpen = openParamDropdown === key;
                 return (
                   <div key={key} className="space-y-2 relative">
-                    <label className="block text-xs font-bold text-zinc-300 uppercase tracking-wider">
+                    <label className="block text-xs font-bold text-ink-2 uppercase tracking-wider">
                       {schema.title || key}
                     </label>
                     <button
@@ -889,7 +889,7 @@ export default function AudioStudio({
                         setOpenDropdown(false);
                         setOpenParamDropdown(isOpen ? null : key);
                       }}
-                      className="w-full bg-zinc-900 border border-zinc-700 hover:border-zinc-600 rounded px-4 py-3.5 text-xs text-left font-bold text-white flex items-center justify-between transition-all cursor-pointer"
+                      className="w-full bg-surface-2 border border-line-strong hover:border-line-strong rounded px-4 py-3.5 text-xs text-left font-bold text-ink-1 flex items-center justify-between transition-all cursor-pointer"
                     >
                       <span>{params[key] || copy.sidebar.selectOption}</span>
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={`transition-transform duration-200 ${isOpen ? 'rotate-185' : ''}`}>
@@ -898,7 +898,7 @@ export default function AudioStudio({
                     </button>
 
                     {isOpen && (
-                      <div className="absolute left-0 right-0 mt-1 z-50 bg-[#161618] border border-zinc-700 rounded shadow-3xl max-h-60 overflow-y-auto custom-scrollbar p-1">
+                      <div className="absolute left-0 right-0 mt-1 z-50 bg-surface-2 border border-line-strong rounded shadow-3xl max-h-60 overflow-y-auto custom-scrollbar p-1">
                         {schema.enum.map((opt) => {
                           const optionValue = typeof opt === "object" ? opt.value : opt;
                           const optionLabel = typeof opt === "object" ? (opt.label || opt.value) : opt;
@@ -913,7 +913,7 @@ export default function AudioStudio({
                               className={`w-full text-left px-4 py-2.5 rounded text-xs font-bold transition-all border ${
                                 params[key] === optionValue
                                   ? "text-primary bg-primary/10 border-primary/20"
-                                  : "text-zinc-200 border-transparent hover:bg-zinc-900 hover:text-white"
+                                  : "text-ink-1 border-transparent hover:bg-surface-2 hover:text-ink-1"
                               }`}
                             >
                               {optionLabel}
@@ -923,7 +923,7 @@ export default function AudioStudio({
                       </div>
                     )}
                     {schema.description && (
-                      <span className="block text-[11px] text-zinc-300 leading-normal">
+                      <span className="block text-[11px] text-ink-2 leading-normal">
                         {schema.description}
                       </span>
                     )}
@@ -937,13 +937,13 @@ export default function AudioStudio({
               if (isNumber && hasMinMax) {
                 const step = schema.step || (schema.type === "float" ? 0.05 : 1);
                 return (
-                  <div key={key} className="space-y-3 bg-zinc-900 border border-zinc-700/80 rounded p-4 transition-all hover:border-zinc-600">
+                  <div key={key} className="space-y-3 bg-surface-2 border border-line-strong/80 rounded p-4 transition-all hover:border-line-strong">
                     <div className="flex items-center justify-between text-xs font-bold">
-                      <span className="text-white tracking-tight">{schema.title || key}</span>
+                      <span className="text-ink-1 tracking-tight">{schema.title || key}</span>
                       <span className="text-primary font-mono bg-primary/10 px-2 py-0.5 rounded border border-primary/20">{params[key] !== undefined ? params[key] : schema.default}</span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] text-zinc-300 font-medium w-6 text-right">{schema.minValue}</span>
+                      <span className="text-[10px] text-ink-2 font-medium w-6 text-right">{schema.minValue}</span>
                       <input
                         type="range"
                         min={schema.minValue}
@@ -951,12 +951,12 @@ export default function AudioStudio({
                         step={step}
                         value={params[key] !== undefined ? params[key] : (schema.default || 0)}
                         onChange={(e) => setParams(prev => ({ ...prev, [key]: parseFloat(e.target.value) }))}
-                        className="flex-1 h-1.5 bg-zinc-800 rounded-full appearance-none cursor-pointer accent-primary hover:bg-zinc-700 transition-all"
+                        className="flex-1 h-1.5 bg-surface-3 rounded-full appearance-none cursor-pointer accent-primary hover:bg-line-strong transition-all"
                       />
-                      <span className="text-[10px] text-zinc-300 font-medium w-6 text-left">{schema.maxValue}</span>
+                      <span className="text-[10px] text-ink-2 font-medium w-6 text-left">{schema.maxValue}</span>
                     </div>
                     {schema.description && (
-                      <span className="block text-[11px] text-zinc-300 leading-normal">
+                      <span className="block text-[11px] text-ink-2 leading-normal">
                         {schema.description}
                       </span>
                     )}
@@ -968,13 +968,13 @@ export default function AudioStudio({
               if (key === "prompt") {
                 return (
                   <div key={key} className="space-y-2">
-                    <label className="block text-xs font-bold text-zinc-200 uppercase tracking-wider">
+                    <label className="block text-xs font-bold text-ink-1 uppercase tracking-wider">
                       {schema.title || copy.sidebar.lyricsPromptLabel}
                     </label>
                     <textarea
                       value={params[key] || ""}
                       onChange={(e) => setParams(prev => ({ ...prev, [key]: e.target.value }))}
-                      className="w-full bg-zinc-900 border border-zinc-700 focus:border-primary/85 rounded p-3 text-xs text-white placeholder:text-zinc-400 focus:outline-none transition-all min-h-[100px] resize-none leading-relaxed shadow-inner"
+                      className="w-full bg-surface-2 border border-line-strong focus:border-primary/85 rounded p-3 text-xs text-ink-1 placeholder:text-ink-3 focus:outline-none transition-all min-h-[100px] resize-none leading-relaxed shadow-inner"
                       placeholder={schema.description || copy.sidebar.promptPlaceholder}
                     />
                     {schema.examples && Array.isArray(schema.examples) && (
@@ -984,7 +984,7 @@ export default function AudioStudio({
                             key={idx}
                             type="button"
                             onClick={() => setParams(prev => ({ ...prev, [key]: ex }))}
-                            className="text-[11px] px-3 py-1 bg-zinc-800/80 border border-zinc-700 hover:bg-primary/20 hover:border-primary/45 hover:text-white rounded-full transition-all font-semibold text-zinc-100"
+                            className="text-[11px] px-3 py-1 bg-surface-3/80 border border-line-strong hover:bg-primary/20 hover:border-primary/45 hover:text-ink-1 rounded-full transition-all font-semibold text-ink-1"
                           >
                             "{ex.slice(0, 35)}..."
                           </button>
@@ -998,7 +998,7 @@ export default function AudioStudio({
               // Standard Text / Input fields
               return (
                 <div key={key} className="space-y-2">
-                  <label className="block text-xs font-bold text-zinc-200 uppercase tracking-wider">
+                  <label className="block text-xs font-bold text-ink-1 uppercase tracking-wider">
                     {schema.title || key}
                   </label>
                   <input
@@ -1009,10 +1009,10 @@ export default function AudioStudio({
                       const val = isNumber ? (e.target.value === "" ? "" : parseFloat(e.target.value)) : e.target.value;
                       setParams(prev => ({ ...prev, [key]: val }));
                     }}
-                    className="w-full bg-zinc-900 border border-zinc-700 hover:border-zinc-600 focus:border-primary/80 rounded px-4 py-3.5 text-xs text-white placeholder:text-zinc-400 focus:outline-none transition-all shadow-inner"
+                    className="w-full bg-surface-2 border border-line-strong hover:border-line-strong focus:border-primary/80 rounded px-4 py-3.5 text-xs text-ink-1 placeholder:text-ink-3 focus:outline-none transition-all shadow-inner"
                   />
                   {schema.description && (
-                    <span className="block text-[11px] text-zinc-300 leading-normal">
+                    <span className="block text-[11px] text-ink-2 leading-normal">
                       {schema.description}
                     </span>
                   )}
@@ -1024,12 +1024,12 @@ export default function AudioStudio({
         </div>
 
         {/* Dynamic Cost & Generate Section */}
-        <div className="p-4 border-t border-zinc-900 bg-zinc-950/80 backdrop-blur-xl absolute bottom-0 left-0 w-full lg:w-[400px] z-40">
+        <div className="shrink-0 p-4 border-t border-line bg-surface-1/80 w-full z-40">
           <button
             type="button"
             onClick={handleGenerate}
             disabled={isGenerating || !selectedModel}
-            className="w-full py-4 bg-primary text-black text-base font-bold rounded hover:bg-white transition-all transform hover:scale-[1.01] active:scale-95 disabled:opacity-50 disabled:grayscale shadow-glow flex items-center justify-center gap-3"
+            className="w-full py-4 bg-primary text-cyan-ink text-base font-bold rounded hover:bg-white transition-all transform hover:scale-[1.01] active:scale-95 disabled:opacity-50 disabled:grayscale flex items-center justify-center gap-3"
           >
             {isGenerating ? (
               <>
@@ -1048,17 +1048,17 @@ export default function AudioStudio({
         </div>
       </div>
       {/* ─── RIGHT CONTENT AREA ─── */}
-      <div className="flex-1 flex flex-col min-w-0 h-full relative z-20">
+      <div className="min-h-0 flex-1 flex flex-col min-w-0 lg:h-full relative z-20">
         
         {/* Main Display panel */}
-        <div className="flex-1 overflow-y-auto custom-scrollbar p-6 lg:p-10 flex flex-col justify-between">
+        <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar p-4 lg:p-10 flex flex-col justify-between">
           
-          <div className="flex-1 flex items-center justify-center min-h-[400px] mb-8">
+          <div className="flex-1 flex items-center justify-center min-h-[240px] lg:min-h-[400px] mb-4 lg:mb-8">
             
             {/* 1. Error Display */}
             {generateError && (
-              <div className="w-full max-w-md p-6 bg-red-500/10 border border-red-500/20 rounded flex flex-col items-center gap-4 animate-shake">
-                <div className="w-12 h-12 bg-red-500/20 rounded-full flex items-center justify-center text-red-500 border border-red-500/30 shadow-lg">
+              <div className="w-full max-w-md p-6 bg-danger/10 border border-danger/20 rounded flex flex-col items-center gap-4 animate-shake">
+                <div className="w-12 h-12 bg-danger/20 rounded-full flex items-center justify-center text-danger border border-danger/30 shadow-lg">
                   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                     <circle cx="12" cy="12" r="10" />
                     <line x1="12" y1="8" x2="12" y2="12" />
@@ -1066,10 +1066,10 @@ export default function AudioStudio({
                   </svg>
                 </div>
                 <div className="text-center">
-                  <span className="text-xs font-black text-red-500 uppercase tracking-widest block mb-1">
+                  <span className="text-xs font-black text-danger uppercase tracking-widest block mb-1">
                     {copy.result.errorHeading}
                   </span>
-                  <p className="text-white font-medium text-sm leading-relaxed">
+                  <p className="text-ink-1 font-medium text-sm leading-relaxed">
                     {generateError}
                   </p>
                 </div>
@@ -1080,7 +1080,7 @@ export default function AudioStudio({
             {isGenerating && !generateError && (
               <div className="flex flex-col items-center gap-6 animate-fade-in">
                 <div className="relative">
-                  <div className="w-24 h-24 border-[3px] border-zinc-800 border-t-primary rounded-full animate-spin shadow-glow" />
+                  <div className="w-24 h-24 border-[3px] border-line border-t-primary rounded-full animate-spin" />
                   <div className="absolute inset-0 flex items-center justify-center text-primary">
                     <MusicIcon className="animate-pulse text-primary" />
                   </div>
@@ -1089,7 +1089,7 @@ export default function AudioStudio({
                   <div className="text-xs font-black text-primary uppercase tracking-[0.3em] animate-pulse">
                     {copy.result.loadingHeading}
                   </div>
-                  <div className="text-sm text-zinc-200 font-bold">
+                  <div className="text-sm text-ink-1 font-bold">
                     {copy.result.loadingSubtext}
                   </div>
                 </div>
@@ -1098,15 +1098,15 @@ export default function AudioStudio({
 
             {/* 3. Empty State (no audio, not loading, no error) */}
             {view === "input" && !isGenerating && !generateError && (
-              <div className="flex flex-col items-center gap-6 max-w-md text-center p-8 bg-zinc-900/40 border border-zinc-800 rounded backdrop-blur-sm relative group animate-fade-in-up">
+              <div className="flex flex-col items-center gap-6 max-w-md text-center p-8 bg-surface-2/40 border border-line rounded relative group animate-fade-in-up">
                 {/* Glow behind the icon */}
                 <div className="absolute inset-0 bg-primary/5 blur-3xl rounded-full opacity-25 group-hover:opacity-40 transition-opacity duration-1000 pointer-events-none" />
-                <div className="w-20 h-20 bg-zinc-900 border border-zinc-705 rounded flex items-center justify-center shadow-inner relative z-10 transition-transform duration-500 group-hover:scale-105">
-                  <MusicIcon className="text-primary w-8 h-8 filter drop-shadow-[0_0_8px_rgba(34,211,238,0.3)]" />
+                <div className="w-20 h-20 bg-surface-2 border border-line-strong rounded flex items-center justify-center shadow-inner relative z-10 transition-transform duration-500 group-hover:scale-105">
+                  <MusicIcon className="text-primary w-8 h-8 filter" />
                 </div>
                 <div className="relative z-10">
-                  <h3 className="text-white font-black text-xl mb-3 tracking-tight">{copy.result.emptyHeading}</h3>
-                  <p className="text-sm text-zinc-200 font-medium leading-relaxed px-4">
+                  <h3 className="text-ink-1 font-black text-xl mb-3 tracking-tight">{copy.result.emptyHeading}</h3>
+                  <p className="text-sm text-ink-1 font-medium leading-relaxed px-4">
                     {copy.result.emptyBody}
                   </p>
                 </div>
@@ -1119,7 +1119,7 @@ export default function AudioStudio({
                 <div className="flex items-center justify-between px-1">
                   <button
                     onClick={handleNew}
-                    className="text-xs font-bold text-zinc-200 hover:text-primary flex items-center gap-2 transition-all bg-zinc-905 border border-zinc-700 hover:border-primary/30 px-4 py-2 rounded-full"
+                    className="text-xs font-bold text-ink-1 hover:text-primary flex items-center gap-2 transition-all bg-surface-2 border border-line-strong hover:border-primary/30 px-4 py-2 rounded-full"
                     type="button"
                   >
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
@@ -1140,8 +1140,8 @@ export default function AudioStudio({
 
           {/* ─── BOTTOM HISTORY FOOTER ─── */}
           {history.length > 0 && (
-            <div className="border-t border-zinc-900 pt-6 w-full animate-fade-in-up">
-              <h4 className="text-xs font-bold text-zinc-300 uppercase tracking-wider mb-4 px-1">
+            <div className="border-t border-line pt-6 w-full animate-fade-in-up">
+              <h4 className="text-xs font-bold text-ink-2 uppercase tracking-wider mb-4 px-1">
                 {copy.history.heading.replace('{count}', history.length)}
               </h4>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
@@ -1149,15 +1149,15 @@ export default function AudioStudio({
                   <div
                     key={entry.id || idx}
                     onClick={() => handleSelectHistory(entry, idx)}
-                    className={`p-3.5 bg-zinc-900 border rounded cursor-pointer transition-all flex flex-col justify-between h-28 border-zinc-700/80 hover:bg-zinc-850 hover:border-zinc-500 ${
+                    className={`p-3.5 bg-surface-2 border rounded cursor-pointer transition-all flex flex-col justify-between h-28 border-line-strong/80 hover:bg-line-strong hover:border-line-strong ${
                       activeResultUrl === entry.url && view === "result"
-                        ? "border-primary bg-primary/5 shadow-glow"
+                        ? "border-primary bg-primary/5"
                         : ""
                     }`}
                   >
                     <div className="flex items-center gap-2">
                       <div className={`w-8 h-8 rounded flex items-center justify-center flex-shrink-0 ${
-                        activeResultUrl === entry.url && view === "result" ? "bg-primary/20 text-primary" : "bg-zinc-800 text-zinc-200"
+                        activeResultUrl === entry.url && view === "result" ? "bg-primary/20 text-primary" : "bg-surface-3 text-ink-1"
                       }`}>
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                           <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
@@ -1167,7 +1167,7 @@ export default function AudioStudio({
                         {entry.model ? entry.model.split('-').slice(0, 2).join(' ') : copy.history.fallbackModel}
                       </span>
                     </div>
-                    <p className="text-[11px] font-semibold text-white line-clamp-2 leading-tight">
+                    <p className="text-[11px] font-semibold text-ink-1 line-clamp-2 leading-tight">
                       {entry.title || entry.prompt || copy.history.untitled}
                     </p>
                   </div>
@@ -1179,7 +1179,7 @@ export default function AudioStudio({
         </div>
 
       </div>
-      <Toaster position="top-right" containerStyle={{ zIndex: 99999 }} toastOptions={{ duration: 5000, style: { background: '#18181b', color: '#ffffff', border: '1px solid rgba(255,255,255,0.15)', fontSize: '13px', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.6)', maxWidth: '440px', wordBreak: 'break-word', whiteSpace: 'pre-wrap', padding: '12px 16px' } }} />
+      <Toaster position="top-right" containerStyle={{ zIndex: 99999 }} toastOptions={{ duration: 5000, style: { background: 'var(--s2)', color: 'var(--ink-1)', border: '1px solid var(--line-strong)', fontSize: '13px', borderRadius: '12px', boxShadow: '0 10px 30px rgba(0,0,0,0.6)', maxWidth: '440px', wordBreak: 'break-word', whiteSpace: 'pre-wrap', padding: '12px 16px' } }} />
     </div>
   );
 }

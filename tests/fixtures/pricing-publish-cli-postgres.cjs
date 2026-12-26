@@ -142,6 +142,41 @@ async function checkPricingPublishCli(admin, adminUrl, urls, record) {
         assert.equal((await admin.query('SELECT current_user AS u')).rows[0].u, (await admin.query('SELECT session_user AS u')).rows[0].u);
         record('价格CLI：发布结束后管理员会话身份复原，运行/Worker/cleanup仍对定价表零读写', 'passed');
         record('价格CLI真实PG：发布、重放、冲突、取消、撤销、时间轴与身份边界全部通过', 'passed');
+
+        const scheduledPath = writeConfig('immediate-pending', imageConfig(imageModelId, 'cli-immediate-pending'));
+        const immediatePath = writeConfig('immediate-winner', imageConfig(imageModelId, 'cli-immediate-winner'));
+        const pending = await run(['publish', '--config', scheduledPath, '--effective-from', `@${await seconds(300)}`]);
+        assert.equal(pending.err, '');
+        assert.equal(pending.result.publicationMode, 'scheduled');
+        const args = ['publish', '--config', immediatePath, '--immediate', '--reason', 'isolated CLI audit'];
+        const preview = await run([...args, '--dry-run'], {});
+        assert.equal(preview.result.scheduleChecked, false);
+        assert.equal(preview.result.effectiveFromUs, null);
+        const blocked = await run(args);
+        assert.equal(blocked.err, 'SCHEDULE_CONFLICT');
+        assert.match(blocked.out, /timeline/);
+        assert.equal((await versionRow(imageModelId, 'cli-immediate-pending')).cancelled_at_us, null);
+        assert.equal(await versionRow(imageModelId, 'cli-immediate-winner'), undefined);
+        const invalidList = await run([...args, '--cancel-scheduled-versions', 'cli-immediate-pending,cli-immediate-pending'], {});
+        assert.equal(invalidList.err, 'INPUT_INVALID');
+        const confirmed = [...args, '--cancel-scheduled-versions', 'cli-immediate-pending'];
+        assert.equal((await run(confirmed, { PUBLISH_DATABASE_URL: urls.workerUrl, DATABASE_URL: urls.runtimeUrl })).err, 'PUBLISH_SET_ROLE_DENIED');
+        const immediate = await run(confirmed);
+        assert.equal(immediate.err, '');
+        assert.equal(immediate.result.publicationMode, 'immediate');
+        assert.equal(immediate.result.publishedAtUs, immediate.result.effectiveFromUs);
+        const immediateRow = await versionRow(imageModelId, 'cli-immediate-winner');
+        assert.equal(immediate.result.effectiveFromUs, immediateRow.effective_from_us);
+        assert.deepEqual(immediate.result.cancelledScheduledVersions, ['cli-immediate-pending']);
+        assert.notEqual((await versionRow(imageModelId, 'cli-immediate-pending')).cancelled_at_us, null);
+        const immediateReplay = await run(confirmed);
+        assert.deepEqual(immediateReplay.result, { ...immediate.result, replayed: true });
+        const different = await run(confirmed.map(value => value === 'isolated CLI audit' ? 'different audit reason' : value));
+        assert.equal(different.err, 'VERSION_CONFLICT');
+        const current = await run(['timeline', '--model-id', imageModelId]);
+        assert.equal(current.result.versions.find(item => item.id === immediate.result.id).publicationMode, 'immediate');
+        assert.doesNotMatch(current.out, /isolated CLI audit|publicationAudit|publicationIntent/);
+        record('0049 价格CLI：立即发布授权、只读预演、预约冲突和显式取消、数据库时点、重放及时间轴不泄露审计', 'passed');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

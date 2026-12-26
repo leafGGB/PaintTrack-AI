@@ -18,10 +18,11 @@
     "ai-influencer": "AI Influencer Studio"
   },
   "categories": {
+    "create": "Create",
     "images": "Images",
     "video": "Video",
     "audio": "Audio",
-    "agents-automation": "Agents & Automation"
+    "agents-automation": "Automation"
   },
   "shell": {
     "brand": "PaintTrack",
@@ -31,12 +32,20 @@
     "toggleNavMenu": "Toggle Navigation Menu",
     "studioNavigation": "Studio navigation",
     "toolsSuffix": "tools",
-    "settings": "Settings",
+    "language": "Language",
     "dropHere": "Drop your media here",
     "dropHereHint": "Images, videos, or audio files",
     "vadooPromo": "Unrestricted AI Images & Videos → Auto-Publish as YouTube Shorts & TikToks, Earn ↗",
     "dismiss": "Dismiss",
-    "tasks": "Tasks"
+    "tasks": "Tasks",
+    "searchTools": "Search or jump to a tool (Ctrl K)",
+    "searchPlaceholder": "Search tools…",
+    "noSearchResults": "No matching tools",
+    "searchFooter": "↑↓ select · ↵ open · Esc close",
+    "balanceLabel": "Balance",
+    "creditUnit": "credits",
+    "taskUnit": "tasks",
+    "accountCenterLink": "Open credits and tasks"
   },
   "account": {
     "menuLabel": "Account menu",
@@ -45,13 +54,6 @@
     "signOut": "Sign out",
     "signingOut": "Signing out…",
     "signOutError": "Sign out failed. Please try again."
-  },
-  "settingsModal": {
-    "title": "Settings",
-    "subtitle": "Manage your AI studio preferences and authentication.",
-    "activeApiKey": "Active API Key",
-    "changeKey": "Change Key",
-    "close": "Close"
   },
   "notifications": {
     "generating": "is generating",

@@ -15,7 +15,7 @@ const catalogEntry = {
         id: 'settle-binding', enabled: true, isPrimary: true, bindingVersion: 1,
         providerInstance: { id: 'settle-provider', enabled: true, configVersion: 1, credentialVersion: 1, adapterType: 'synthetic' },
         providerModel: { id: 'settle-upstream', enabled: true, validationState: 'verified', mediaType: 'image',
-            capabilities: { operations: ['image.generate'] }, upstreamModelName: 'settle-upstream-model',
+            capabilities: { operations: ['image.generate'], qualityTiers: ['1k'] }, upstreamModelName: 'settle-upstream-model',
             adapterVersion: '1', operationProfile: 'image.generate', requestMappingVersion: 1, responseMappingVersion: 1 },
     }],
 };
@@ -29,7 +29,7 @@ async function checkCreditSettlement(admin, migrationClient, pools, names, admin
         resolutions: [{ resolutionKey: '1024x1024', enabled: true, unitPriceTenths: '7' }],
     };
     const request = { taskType: 'image.generate', payload: {
-        logicalModelId: modelId, prompt: '终态裁决验收', aspectRatio: '1:1', size: '1024x1024', outputCount: 1,
+        logicalModelId: modelId, prompt: '终态裁决验收', aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024', outputCount: 1,
     } };
     const balances = async () => (await admin.query(
         'SELECT available_tenths::text AS available, reserved_tenths::text AS reserved FROM public.credit_accounts WHERE user_id=$1',
@@ -69,6 +69,19 @@ async function checkCreditSettlement(admin, migrationClient, pools, names, admin
             completed_at=clock_timestamp() WHERE id=$1`, [tasks[0]]);
         await admin.query(`UPDATE public.generation_tasks SET status='failed', last_error='settle-probe',
             completed_at=clock_timestamp() WHERE id=$1`, [tasks[1]]);
+        await admin.query(`UPDATE public.generation_tasks SET status='cancelled', cancel_requested_at=clock_timestamp(),
+            completed_at=clock_timestamp() WHERE id=$1`, [tasks[2]]);
+        const providerCalls = [
+            [tasks[0], 'succeeded', 'accepted-job-success', null],
+            [tasks[1], 'failed', 'accepted-job-failed', 'PROVIDER_JOB_FAILED'],
+            [tasks[2], 'unknown', 'accepted-job-cancelled', null],
+        ];
+        for (let index = 0; index < providerCalls.length; index += 1) {
+            const [taskId, status, jobId, errorCode] = providerCalls[index];
+            await admin.query(`INSERT INTO public.provider_calls(task_id,attempt_no,provider_name,idempotency_key,
+                provider_job_id,status,last_error_code) VALUES($1,1,'settlement-fixture',$2,$3,$4,$5)`,
+            [taskId, `settlement-fixture:${taskId}`, jobId, status, errorCode]);
+        }
 
         const settlement = createCreditSettlementStore({ pool: poolForOwner });
         const settled = await settlement.finalize({ ownerId: userId, taskId: tasks[0], outcome: 'settle' });
@@ -93,13 +106,15 @@ async function checkCreditSettlement(admin, migrationClient, pools, names, admin
         assert.equal((await admin.query('SELECT kind, credit_tenths::text AS amount FROM public.credit_ledger_events WHERE task_id=$1 ORDER BY kind',
             [tasks[1]])).rows.map(row => `${row.kind}:${row.amount}`).join(','), 'release:7,reserve:7');
 
-        // 反向裁决、未终态任务和不存在的冻结都必须在写账本前拒绝。
+        // 反向裁决、未决上游结果和不存在的冻结都必须在写账本前拒绝。
         const expectReason = async (args, reason) => {
             await assert.rejects(settlement.finalize(args), error => error.reason === reason);
         };
+        // 取消只记录本地意图；已有 job id 的 unknown 调用仍不证明上游失败，必须继续冻结。
+        await expectReason({ ownerId: userId, taskId: tasks[2], outcome: 'release' }, 'PROVIDER_OUTCOME_UNPROVEN');
+        assert.deepEqual(await balances(), { available: '7', reserved: '7' });
         await expectReason({ ownerId: userId, taskId: tasks[1], outcome: 'settle' }, 'SETTLE_CONFLICT');
-        await expectReason({ ownerId: userId, taskId: tasks[2], outcome: 'release' }, 'TASK_NOT_TERMINAL');
-        await expectReason({ ownerId: userId, taskId: tasks[2], outcome: 'settle' }, 'TASK_NOT_TERMINAL');
+        await expectReason({ ownerId: userId, taskId: tasks[2], outcome: 'settle' }, 'PROVIDER_OUTCOME_UNPROVEN');
         await expectReason({ ownerId: userId, taskId: '77777777-7777-4777-8777-777777777777', outcome: 'settle' }, 'RESERVE_NOT_FOUND');
         assert.deepEqual(await balances(), { available: '7', reserved: '7' });
         assert.equal((await admin.query('SELECT count(*)::int AS n FROM public.credit_settlements WHERE user_id=$1', [userId])).rows[0].n, 2);
@@ -134,9 +149,26 @@ async function checkCreditSettlement(admin, migrationClient, pools, names, admin
         // 共享验收库里不得留下可被后续worker夹具领取的排队任务。
         await admin.query(`UPDATE public.generation_tasks SET status='cancelled', completed_at=clock_timestamp()
             WHERE owner_id=$1 AND status='queued'`, [userId]);
-        // 同样不得留下未裁决的冻结：终态扫描是全局的，遗留候选会被下一个夹具看到。
-        await createCreditSettlementStore({ pool: poolForOwner }).sweep({ limit: 50 }).catch(() => {});
-        await backing.end();
+        // 只为本夹具的合成 unknown 调用补上明确失败证据，再处理本账号的裁决。
+        try {
+            await admin.query(`UPDATE public.provider_calls AS p SET status='failed', last_error_code='PROVIDER_JOB_FAILED'
+                FROM public.generation_tasks AS t
+                WHERE t.id=p.task_id AND t.owner_id=$1 AND p.provider_name='settlement-fixture'
+                  AND p.status='unknown' AND p.provider_job_id IS NOT NULL`, [userId]);
+            const settlement = createCreditSettlementStore({ pool: poolForOwner });
+            const unsettled = await admin.query(`SELECT t.id, t.status
+                FROM public.generation_tasks t
+                JOIN public.credit_reservations r ON r.task_id=t.id
+                LEFT JOIN public.credit_settlements s ON s.task_id=t.id
+                WHERE t.owner_id=$1 AND s.task_id IS NULL`, [userId]);
+            for (const { id: taskId, status } of unsettled.rows) {
+                await settlement.finalize({ ownerId: userId, taskId, outcome: status === 'succeeded' ? 'settle' : 'release' });
+            }
+            const balance = await balances();
+            if (balance) assert.equal(balance.reserved, '0');
+        } finally {
+            await backing.end();
+        }
     }
 }
 

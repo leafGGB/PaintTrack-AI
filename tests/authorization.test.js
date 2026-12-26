@@ -127,6 +127,23 @@ test('资产软删除只对本人ready资产生效，重复删除幂等且他人
     // 数据库故障必须冒泡，不能被折叠成 404 或 409。
     const failure = new Error('database unavailable');
     await assert.rejects(softDeleteOwnedAsset({ async execute() { throw failure; } }, owner, id), (error) => error === failure);
+
+    // 0043 触发器：仍有活跃任务引用时 Postgres 抛 P0001 + 固定消息。
+    // drizzle 会把它包进 DrizzleQueryError，真实 SQLSTATE 只在 cause 链上，
+    // 因此必须沿链识别；映射结果是业务拒绝（409 ASSET_IN_USE），不是 503。
+    const wrapped = new Error('Failed query: UPDATE assets ...');
+    wrapped.cause = Object.assign(new Error('ASSET_HAS_ACTIVE_TASK_REFERENCE'), { code: 'P0001' });
+    await assert.rejects(
+        softDeleteOwnedAsset({ async execute() { throw wrapped; } }, owner, id),
+        (error) => error.code === 'ASSET_IN_USE' && error.status === 409,
+    );
+
+    // 同样是 P0001 但消息不同（例如别的触发器）不能被误判成「素材在用」。
+    const unrelated = Object.assign(new Error('SOME_OTHER_TRIGGER_RULE'), { code: 'P0001' });
+    await assert.rejects(
+        softDeleteOwnedAsset({ async execute() { throw unrelated; } }, owner, id),
+        (error) => error === unrelated,
+    );
 });
 
 test('资产删除接口只接受DELETE、要求同源Origin，且GET不能触发删除', async () => {

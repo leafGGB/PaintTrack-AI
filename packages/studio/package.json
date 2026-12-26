@@ -20,6 +20,7 @@
     "./CinemaStudio": "./src/components/CinemaStudio.jsx",
     "./MarketingStudio": "./src/components/MarketingStudio.jsx",
     "./WorkflowStudio": "./src/components/WorkflowStudio.jsx",
+    "./BuiltinWorkflowStudio": "./src/components/BuiltinWorkflowStudio.jsx",
     "./AgentStudio": "./src/components/AgentStudio.jsx",
     "./DesignAgentStudio": "./src/components/DesignAgentStudio.jsx",
     "./AppsStudio": "./src/components/AppsStudio.jsx",

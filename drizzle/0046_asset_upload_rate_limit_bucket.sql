@@ -1,0 +1,2 @@
+ALTER TABLE "auth_rate_limits" DROP CONSTRAINT "auth_rate_limits_bucket_check";--> statement-breakpoint
+ALTER TABLE "auth_rate_limits" ADD CONSTRAINT "auth_rate_limits_bucket_check" CHECK ("auth_rate_limits"."bucket" IN ('register', 'verify-email', 'login', 'password-reset', 'mfa-login', 'mfa-recovery') OR "auth_rate_limits"."bucket" ~ '^asset-upload:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');

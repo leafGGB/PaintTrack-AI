@@ -417,3 +417,38 @@ Provider Adapter 不得只使用客户端传来的幂等键，也不得把供应
 门禁同步收紧：`tests/clientCredentialBoundary.test.js` 扫描根目录增加 `packages/studio/src`（此前遗漏的共享 SDK 盲区），受管模式增加 `__MUAPI_KEY__`，允许清单 `entries` 清空即零容忍，并新增「第一方客户端零命中」与「SDK `BASE_URL` 必须同源」两条断言。验证：`npm test` 222 项 / 220 通过 / 0 失败 / 2 跳过，`npm run lint` 0 error / 11 warning。
 
 **未改变契约的边界**：Provider 仍只能由服务端 Worker 调用；本步骤没有接入真实供应商、没有写入凭据、没有创建云资源，也没有实现真实自定义 API Adapter。Provider 未配置时生成能力 fail-closed；Studio 工作区仍可访问。早期整页 Provider 占位 UI 已于 2026-11-09 移除，恢复生成能力必须来自服务端适配器与任务接口。
+
+## 19. 2026-12-15 真实 Provider 试跑授权前核对
+
+本节是对阶段 4 真实 Provider 调用门禁的当前静态复核，不改写 §17 的历史阶段快照，也不授权网络调用。
+
+- `trialRunPolicy` 要求每轮有唯一 permit 和显式额度；`submit`、`query`、`download` 按每个 HTTP request 派发前分别核销。持久派发账本写入失败会在派发前停止；首次错误、结果 unknown 或额度耗尽后整轮锁停，不自动重试。
+- `trialCredentialSource` 只从仓库外的单行文件读取凭据，不接受任务/CLI 参数中的密钥；只返回路径与字节数供 preflight 检查。preflight 为构造受信适配器会在进程内读取凭据，但不联网提交任务。
+- 2026-12-15 静态准备方案建议一次 `image.generate`：`gpt-image-2.6-flare`、`outputCount=1`、`qualityTier=1k`、`1024x1024`，额度上限 `submit=1/query=12/download=2`。其中 query 是 HTTP 派发额度，download 按重定向跳数计；此配置仍待用户当次批准。
+- 当前未读取凭据、未执行 preflight、未建试跑库、未启动 Worker、未访问供应商。供应商当期单张价格未核实，故请求许可还必须明确费用范围。历史试跑许可和 permit 编号均不顺延。
+- 此静态复核不证明当前凭据、数据库、运行环境或模型调用成功；当前任务与最终授权状态以总体计划 §10.4 为准。
+
+## 20. 2026-12-15 已授权 2K 试跑核验结果（历史，已由 §21 接续）
+
+- 用户批准一次 `gpt-image-2.6-flare` 单张 2K 文生图，`submit/query/download=1/12/2`，供应商费用上限 ¥0.005，并要求继续执行。
+- 阻断一：当前 profile 将 `gpt-image-2.6-flare` 的 `qualityTiers` 定为 `['1k']`；模型档位函数对 `-flare` 亦只给 `1k`，故 2K 路由会拒绝。没有把请求降档或更换模型。
+- 阻断二：当前 MyVigna 账户对该模型/分辨率的实际单价不可核实，现有资料也不证明有请求前可强制的 ¥0.005 费用上限。其他服务商公开价格不作为该账户的计费依据。
+- 结果：未读取凭据、未运行 preflight、未创建 permit、未连接试跑环境、未启动 Worker、未发送 Provider 请求；授权次数未消费。要继续须先选定该账户明确支持 2K 的模型配置并获得费用不超上限的可核实依据，任何参数变更需重新授权。
+
+## 21. 2026-12-15 已授权 2.6 Flare 1K 试跑准备核验（历史；已由 §22 接续）
+
+- 用户后续批准一次 `gpt-image-2.6-flare` 单张 1K 文生图，最多 `submit/query/download=1/12/2` 次派发，供应商费用上限 ¥0.005；该授权取代 §20 中 2K 授权。项目 profile 与模型档位规则均支持该模型 1K。
+- 只读读取 `https://www.myvigna.top/pricing` 的公开动态目录。摘录展示 GPT Image 2.5 Flare `¥0.13 / request`，没有展示目标 `gpt-image-2.6-flare` 的 1K 单价或本账号分组，故不能证明本次费用不超过 ¥0.005。其他模型或其他服务商报价不能替代。
+- 只检查变量是否设置和默认凭据文件元数据，没有读取凭据内容。本轮检查的 PowerShell 进程环境中的 `LOCAL_DATABASE_ADMIN_URL`、`PAINTTRACK_TRIAL_CREDENTIAL_FILE`、`PAINTTRACK_TRIAL_PERMIT_ID`、`PAINTTRACK_TRIAL_SUBMISSIONS`、`PAINTTRACK_TRIAL_QUERIES`、`PAINTTRACK_TRIAL_DOWNLOADS`、`PAINTTRACK_CONTROLLED_IMAGE_PASSWORD` 均未设置；默认仓库外凭据文件 `%USERPROFILE%\.painttrack\trial\myvigna-image.credential` 不存在。`PAINTTRACK_TRIAL_MODEL` 缺省时采用目标 `gpt-image-2.6-flare`；一次性受控启动器内部生成 Worker 数据库连接、资产目录与 owner，并设置开发环境、真实试跑开关和内部守卫。
+- 因费用上限无法验证且本机环境/凭据未就绪，未运行 preflight、未创建 permit、未启动真实 Worker、未发送 Provider 请求。当前授权次数未消费；提交提示词尚待任务提交前确定。
+- 继续条件：取得目标模型当前 MyVigna 账号的 1K 价格证据并确认 ≤ ¥0.005，配置仓库外凭据及受控执行环境；全部满足后才能按此授权运行新 permit 与 preflight，再提交唯一一次任务。异常、unknown 或派发额度耗尽即锁停，不自动重试；不得换模型、分辨率或突破费用上限。
+
+## 22. 2026-12-15 用户切换至 gpt-image-2.5-sunburst 的 1K 真实试跑（已完成）
+
+- 用户要求将获批试跑改为 `gpt-image-2.5-sunburst`，沿用一次单张 1K 文生图、派发上限 `submit/query/download=1/12/2` 和费用上限 ¥0.005。用户提供的 MyVigna 模型目录截图显示状态正常、展示价 `¥0.005/张`。项目 `qualityTiersForModelName()` 对 `-sunburst` 返回 `['1k']`。
+- `trial:preflight` 返回 `ok=true`、适配器构造成功、上游模型为 `gpt-image-2.5-sunburst`，初始计数 `0/0/0`。真实宿主使用隔离库 `pt_local_auth_ci_737672c5f227`，本机入口 `127.0.0.1:3000`、Next `3001`，Worker 已就绪。
+- 唯一任务 `0e30f6fa-d5fa-434a-bc2f-b8f4c9cb1bf1`（`image.generate`，幂等键 `trial-mxodhhjx-fohs3qc2`）的 Provider 调用状态 `succeeded`，任务终态 `succeeded`，attempts=1。派发日志核对为 `submit=1, query=7, download=1`，均在授权上限内；未自动重试或再次提交。
+- 归档资产 `3c5430e8-42f4-4ce1-aa88-21cb69c8ee90` 为 `ready/image/png`、1,276,654 bytes；正式内容路由读取成功，PNG 签名有效。SHA-256 为 `db85552f52571a0fd753e92248a881500008e0ab12feb151b13500adf4cdbfad`，到期时间 `2026-12-22T07:21:35.089Z`。副本：`.workbuddy/painttrack-sunburst-trial-0e30f6fa-d5fa-434a-bc2f-b8f4c9cb1bf1.png`。
+- 账号会话通过 PaintTrack 正常密码重置与登录入口建立；未读取或记录受控账号密码和 Provider 凭据内容。
+- **成本证据更新（2026-12-15）：**用户随后提供的 MyVigna 上游日志显示 1 张图片、总费用 `¥0.005`。截图结果链接下载文件与 PaintTrack 唯一归档资产的 SHA-256 完全一致（`db85552f52571a0fd753e92248a881500008e0ab12feb151b13500adf4cdbfad`，1,276,654 bytes），故与本次成功任务强关联，确认本笔上游日志费用符合 `¥0.005` 上限。截图未显示 Provider 作业号、模型名或独立账户流水号；该证据不证明账户余额/充值扣款，不能冒充独立账单流水。
+- 结论只覆盖这次本机隔离环境中的单次真实 Provider 图片任务、归档读取，以及由上游日志与输出哈希匹配的单笔费用，不证明生产、一般用户生产配置、积分收费、视频 Provider 或全站验收。后续任何新 Provider 调用或收费任务仍需独立授权。

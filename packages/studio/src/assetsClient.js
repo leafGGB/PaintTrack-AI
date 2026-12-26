@@ -27,10 +27,11 @@ export async function getAssets({ accountId, media, limit = 20, cursor = null, s
   const items = body.items.map((item) => {
     if (typeof item?.id !== 'string' || !UUID.test(item.id) || typeof item.mediaType !== 'string' || !Object.hasOwn(MIME, item.mediaType)
       || (media !== 'all' && item.mediaType !== media) || !MIME[item.mediaType].has(item.mimeType) || !Number.isSafeInteger(item.sizeBytes) || item.sizeBytes < 0
+      || (item.expiresAt != null && (typeof item.expiresAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(item.expiresAt) || !Number.isFinite(Date.parse(item.expiresAt))))
       || typeof item.createdAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(item.createdAt)
       || !Number.isFinite(Date.parse(item.createdAt)) || item.resultUrl !== `/api/assets/${item.id}/content`) throw fail('INVALID_ASSETS_RESPONSE');
-    const { id, mediaType, mimeType, sizeBytes, createdAt, resultUrl } = item;
-    return { id, mediaType, mimeType, sizeBytes, createdAt, resultUrl };
+    const { id, mediaType, mimeType, sizeBytes, expiresAt, createdAt, resultUrl } = item;
+    return { id, mediaType, mimeType, sizeBytes, expiresAt: expiresAt ?? null, createdAt, resultUrl };
   });
   return { accountId, items, nextCursor: body.nextCursor };
 }

@@ -12,14 +12,20 @@ const config = () => ({ modelId: 'persist-image', modelVersion: 1, pricingVersio
     templateType: 'image_resolution_quantity', currencyUnit: 'credit_tenths', roundingMode: 'ceil_to_atom',
     precisionVersion: 'integer_rational_ms_v1', roundingModeVersion: 'ceil_to_atom_v1', quantityMode: 'per_unit',
     maxOutputCount: 1, resolutions: [{ resolutionKey: '1024x1024', enabled: true, unitPriceTenths: '7' }] });
-const request = () => ({ taskType: 'image.generate', payload: { logicalModelId: 'persist-image', prompt: '持久化合成测试', aspectRatio: '1:1', size: '1024x1024', outputCount: 1 } });
+const request = () => ({ taskType: 'image.generate', payload: { logicalModelId: 'persist-image', prompt: '持久化合成测试', aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024', outputCount: 1 } });
+// 按张模板：配置里没有分辨率表，只有一个单价。它能被发布是 #98 之后最容易被漏掉的接线点。
+const unitConfig = () => ({ modelId: 'persist-image', modelVersion: 1, pricingVersion: 'u1', enabled: true,
+    templateType: 'image_unit_quantity', currencyUnit: 'credit_tenths', roundingMode: 'ceil_to_atom',
+    precisionVersion: 'integer_rational_ms_v1', roundingModeVersion: 'ceil_to_atom_v1',
+    maxOutputCount: 1, unitPriceTenths: '9' });
 const record = () => ({ id: 'version-id', config: config(), config_hash: preparePricingVersion({ config: config(), publishedAtUs: '0', effectiveFromUs: '1000000', revokedAtUs: null, cancelledAtUs: null }).configHash,
     pricing_version: 'v1', published_at_us: '0', effective_from_us: '1000000', revoked_at_us: null, cancelled_at_us: null });
-function harness({ versions = [record()], prior, allowed = true, fault, modelChanges = {}, now = '2000000' } = {}) {
+function harness({ versions = [record()], prior, allowed = true, fault, modelChanges = {}, now = '2000000', immediateResult } = {}) {
     const calls = [];
     const client = { async query(sql, values) {
         calls.push({ sql, values });
         if (fault && sql.startsWith(fault)) throw new Error('合成故障');
+        if (sql.includes('pricing_publish_immediate')) return { rows: immediateResult ? [immediateResult] : [] };
         if (sql.includes('AS allowed')) return { rows: [{ allowed }] };
         if (sql.includes('FROM public.pricing_quotes')) return { rows: prior ? [prior] : [] };
         if (sql.includes('FROM public.logical_models')) return { rows: [{ id: 'model-id', logical_model_id: 'persist-image', enabled: true, catalog_version: 1, media_type: 'image', supported_operations: ['image.generate'], ...modelChanges }] };
@@ -147,6 +153,66 @@ test('取消未来预约后仍选当前价，完整时间轴不可预筛撤销�
     assert.doesNotMatch(h.calls.find(c => c.sql.includes('SELECT * FROM public.pricing_versions')).sql, /revoked_at_us|cancelled_at_us|LIMIT|published_at_us/);
 });
 
+test('立即发布拒绝客户端时钟与不明确的取消意图，且不连接数据库', async () => {
+    for (const extra of [{ effectiveFromUs: '1' }, { reason: '' }, { cancelScheduledVersions: ['v2', 'v2'] },
+        { cancelScheduledVersions: [null] }]) {
+        const h = harness();
+        await assert.rejects(h.store.publishImmediate({ config: config(), reason: '上游调价', ...extra }));
+        assert.equal(h.calls.length, 0);
+    }
+});
+
+test('立即发布预约集合不匹配失败回滚，不取消也不插入', async () => {
+    const future = { ...record(), pricing_version: 'future', effective_from_us: '3000000' };
+    const h = harness({ versions: [future] });
+    await assert.rejects(h.store.publishImmediate({ config: config(), reason: '上游调价' }),
+        error => error.reason === 'SCHEDULE_CONFLICT');
+    assert.deepEqual(h.calls.slice(-2).map(c => c.sql), ['ROLLBACK', 'RELEASE']);
+    assert.doesNotMatch(h.calls.map(c => c.sql).join('\n'), /pricing_publish_immediate|UPDATE|INSERT/);
+});
+
+test('立即发布重放使用持久意图及原时点，不因模型版本变化重发', async () => {
+    const old = { ...record(), publication_mode: 'immediate', published_at_us: '1000001', effective_from_us: '1000001',
+        publication_intent: { reason: '上游调价', cancelScheduledVersions: ['future'] } };
+    const h = harness({ versions: [old], modelChanges: { catalog_version: 2 } });
+    const result = await h.store.publishImmediate({ config: config(), reason: ' 上游调价 ', cancelScheduledVersions: ['future'] });
+    assert.equal(result.replayed, true);
+    assert.equal(result.effectiveFromUs, '1000001');
+    assert.doesNotMatch(h.calls.map(c => c.sql).join('\n'), /clock_timestamp|pricing_publish_immediate|UPDATE|INSERT/);
+    const wrong = harness({ versions: [old] });
+    await assert.rejects(wrong.store.publishImmediate({ config: config(), reason: '不同意图' }),
+        error => error.reason === 'VERSION_CONFLICT');
+});
+
+test('立即存储协议只调用一次原子函数，提交数据库返回时点且不传客户端时间', async () => {
+    const future = { ...record(), pricing_version: 'future', effective_from_us: '3000000' };
+    const immediateResult = { id: 'immediate-id', publication_mode: 'immediate', config_hash: record().config_hash,
+        published_at_us: '2000123', effective_from_us: '2000123' };
+    const h = harness({ versions: [future], immediateResult });
+    const result = await h.store.publishImmediate({ config: config(), reason: '上游调价', cancelScheduledVersions: ['future'] });
+    assert.equal(result.replayed, false);
+    assert.equal(result.effectiveFromUs, '2000123');
+    const call = h.calls.find(c => c.sql.includes('pricing_publish_immediate'));
+    assert.equal(call.values.length, 4);
+    assert.deepEqual(JSON.parse(call.values[3]), { reason: '上游调价', cancelScheduledVersions: ['future'] });
+    assert.deepEqual(h.calls.slice(-2).map(c => c.sql), ['COMMIT', 'RELEASE']);
+    assert.doesNotMatch(h.calls.map(c => c.sql).join('\n'), /UPDATE|INSERT/);
+});
+
+test('报价存储映射保留立即模式，不把微秒数据误当预约', async () => {
+    const immediate = { ...record(), publication_mode: 'immediate', published_at_us: '1000001', effective_from_us: '1000001' };
+    const result = await submit(harness({ versions: [immediate] }));
+    assert.equal(result.snapshot.versionLifecycle.publicationMode, 'immediate');
+    assert.equal(result.snapshot.versionLifecycle.effectiveFromUs, '1000001');
+});
+
+test('数据库立即函数尚未安装或返回不完整时失败关闭并回滚', async () => {
+    const h = harness({ versions: [] });
+    await assert.rejects(h.store.publishImmediate({ config: config(), reason: '上游调价' }));
+    assert.ok(h.calls.some(c => c.sql.includes('pricing_publish_immediate')));
+    assert.deepEqual(h.calls.slice(-2).map(c => c.sql), ['ROLLBACK', 'RELEASE']);
+});
+
 test('发布复用配置规范化且拒绝过去/非整秒时点，不偷偷移动时间', async () => {
     const h = harness({ versions: [] });
     await assert.rejects(h.store.publishScheduled({ config: config(), effectiveFromUs: '1000000' }));
@@ -157,8 +223,18 @@ test('发布复用配置规范化且拒绝过去/非整秒时点，不偷偷移�
     assert.equal(good.calls.find(c => c.sql.startsWith('INSERT')).values[4], '3000000');
 });
 
-test('发布同版本同内容幂等，异内容冲突，不能覆写历史', async () => {
-    const h = harness();
+test('按张模板可发布且与图片模型匹配，模板族与媒体类型不符时拒绝', async () => {
+    const ok = harness({ versions: [] });
+    assert.deepEqual(await ok.store.publishScheduled({ config: unitConfig(), effectiveFromUs: '3000000' }),
+        { id: 'inserted-id', replayed: false });
+    // 同一个合法图片配置挂到视频模型上：必须在发布口就被挡，而不是等到报价时才发现。
+    const wrong = harness({ versions: [], modelChanges: { media_type: 'video' } });
+    await assert.rejects(wrong.store.publishScheduled({ config: unitConfig(), effectiveFromUs: '3000000' }),
+        error => error.reason === 'TEMPLATE_MISMATCH');
+    assert.ok(!wrong.calls.some(c => c.sql.startsWith('INSERT')));
+});
+
+test('发布同版本同内容幂等，异内容冲突，不能覆写历史', async () => {    const h = harness();
     assert.equal((await h.store.publishScheduled({ config: config(), effectiveFromUs: '1000000' })).replayed, true);
     await assert.rejects(h.store.publishScheduled({ config: { ...config(), enabled: false }, effectiveFromUs: '1000000' }));
     assert.ok(!h.calls.some(c => c.sql.startsWith('INSERT') || c.sql.startsWith('UPDATE')));

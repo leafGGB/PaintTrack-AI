@@ -36,6 +36,8 @@ function row(overrides = {}) {
         cancel_requested_at: null,
         result: null,
         last_error: null,
+        // 历史投影的可用性判据：数据库返回布尔，缺字段按不可用处理（见 listStudioHistory）。
+        asset_available: true,
         // 以下字段即使被误选也不能出现在响应里。
         owner_id: OWNER,
         payload: { prompt: 'secret prompt' },
@@ -99,6 +101,53 @@ test('limit 与游标有严格上界，非法输入统一返回 INVALID_PAGINATI
     assert.equal(encodeCursor(row()).length > 0, true);
 });
 
+test('Studio 图片历史同时包含 image.generate 和 image.edit', async () => {
+    const assetId = '00000000-0000-4000-8000-0000000000c2';
+    const edited = {
+        id: '00000000-0000-4000-8000-0000000000b2',
+        asset_id: assetId,
+        result_url: `/api/assets/${assetId}/content`,
+        logical_model_id: 'controlled-image-edit',
+        prompt: 'edit prompt',
+        created_at: new Date('2026-12-05T10:00:00Z'),
+        cursor_time: '2026-12-05T10:00:00.000123Z',
+    };
+    const pool = scriptedPool([{ rows: [edited] }]);
+    const history = await createTaskQueryService({ pool }).listStudioHistory({ ownerId: OWNER, media: 'image' });
+
+    assert.equal(history.items[0].id, edited.id);
+    assert.equal(history.items[0].assetId, assetId);
+    assert.match(pool.calls[0].text, /ARRAY\['image\.generate', 'image\.edit'\]::text\[\]/);
+    assert.deepEqual(pool.calls[0].values, [OWNER, 'image', null, null, 21]);
+});
+
+test('Studio 历史保留到期回收的归档占位，并标注是否可读取', async () => {
+    const liveId = '00000000-0000-4000-8000-0000000000c3';
+    const expiredId = '00000000-0000-4000-8000-0000000000c4';
+    const live = row({
+        asset_id: liveId, result_url: `/api/assets/${liveId}/content`,
+        prompt: 'kept', cursor_time: '2026-11-09T02:00:00.000123Z',
+    });
+    const expired = row({
+        id: '00000000-0000-4000-8000-0000000000b3',
+        asset_id: expiredId, result_url: `/api/assets/${expiredId}/content`,
+        prompt: 'gone', asset_available: false, cursor_time: '2026-11-08T02:00:00.000123Z',
+    });
+    const pool = scriptedPool([{ rows: [live, expired] }]);
+    const history = await createTaskQueryService({ pool }).listStudioHistory({ ownerId: OWNER, media: 'image' });
+
+    assert.deepEqual(history.items.map((item) => [item.assetId, item.assetAvailable]), [
+        [liveId, true], [expiredId, false],
+    ]);
+    // 占位条目仍保留原来的结果地址与提示词：UI 需要它们渲染说明与追溯。
+    assert.equal(history.items[1].resultUrl, expired.result_url);
+    assert.equal(history.items[1].prompt, 'gone');
+    const sql = pool.calls[0].text.replace(/\s+/g, ' ');
+    assert.match(sql, /\(a\.status = 'ready' AND a\.deleted_at IS NULL\) AS asset_available/);
+    // 保留条件与可用判据必须同源：只放行「到期后被 cleanup 软删」的行。
+    assert.match(sql, /OR \(a\.deleted_at IS NOT NULL AND a\.expires_at IS NOT NULL AND a\.expires_at <= a\.deleted_at\)/);
+});
+
 test('Studio 历史只投影同属当前账号的成功任务和未删除的匹配归档，并按游标翻页', async () => {
     const assetId = '00000000-0000-4000-8000-0000000000c1';
     const entry = row({
@@ -108,13 +157,13 @@ test('Studio 历史只投影同属当前账号的成功任务和未删除的匹�
     const pool = scriptedPool([{ rows: [entry, row()] }, { rows: [] }]);
     const service = createTaskQueryService({ pool });
     const first = await service.listStudioHistory({ ownerId: OWNER, media: 'video', limit: '1' });
-    assert.deepEqual(first.items, [{ id: TASK_ID, assetId, resultUrl: entry.result_url, logicalModelId: 'local-mock-video', prompt: 'my video', createdAt: entry.created_at }]);
+    assert.deepEqual(first.items, [{ id: TASK_ID, assetId, resultUrl: entry.result_url, assetAvailable: true, logicalModelId: 'local-mock-video', prompt: 'my video', createdAt: entry.created_at }]);
     assert.equal(first.nextCursor, encodeCursor(entry, entry.cursor_time));
     assert.deepEqual(await service.listStudioHistory({ ownerId: OWNER, media: 'video', limit: '1', cursor: first.nextCursor }), { items: [], nextCursor: null });
     assert.deepEqual(pool.calls[0].values, [OWNER, 'video', null, null, 2]);
     assert.deepEqual(pool.calls[1].values, [OWNER, 'video', entry.cursor_time, TASK_ID, 2]);
     const sql = pool.calls[0].text;
-    for (const predicate of [/t.owner_id = \$1::uuid/, /a.owner_id = t.owner_id/, /a.id::text = t.result->>'assetId'/, /t.status = 'succeeded'/, /a.status = 'ready'/, /a.deleted_at IS NULL/, /a.media_type = \$2::text/, /t.task_type = CASE/, /ORDER BY t.created_at DESC, t.id DESC/]) assert.match(sql, predicate);
+    for (const predicate of [/t.owner_id = \$1::uuid/, /a.owner_id = t.owner_id/, /a.id::text = t.result->>'assetId'/, /t.status = 'succeeded'/, /a\.status = 'ready' AND a\.deleted_at IS NULL/, /a.media_type = \$2::text/, /t.task_type = ANY\(CASE/, /ORDER BY t.created_at DESC, t.id DESC/]) assert.match(sql, predicate);
     await assert.rejects(service.listStudioHistory({ ownerId: OWNER, media: 'audio' }), { code: 'INVALID_MEDIA_FILTER' });
     await assert.rejects(service.listStudioHistory({ ownerId: OWNER, media: 'image', cursor: 'invalid' }), { code: 'INVALID_PAGINATION' });
     assert.equal(pool.calls.length, 2);

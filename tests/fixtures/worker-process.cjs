@@ -28,12 +28,17 @@ Pool.prototype.query = async function query(text, values = []) {
         }
         return result(selected);
     }
-    // 0015 起恢复语句把 cancelled 也纳入分支，状态参数位置后移到 $4。
-    if (/WHERE status = \$4 AND lease_expires_at <= now\(\)/.test(text)) {
-        if (row?.status !== 'running' || row.lease_expires_at > now) return result(null);
-        row.status = row.cancel_requested_at ? 'cancelled'
-            : (row.attempts < row.max_attempts ? 'queued' : 'failed');
-        row.available_at = now;
+    // Match the recovery operation, not a historical placeholder number.
+    const expiredLease = /WHERE status = \$(\d+) AND lease_expires_at <= now\(\)/.exec(text);
+    if (expiredLease) {
+        const [queued, failed] = values;
+        const running = values[Number(expiredLease[1]) - 1];
+        if (queued !== 'queued' || failed !== 'failed' || running !== 'running') {
+            throw new Error('Unexpected expired-lease recovery status parameters');
+        }
+        if (row?.status !== running || row.lease_expires_at > now) return result(null);
+        row.status = row.attempts - row.resume_count < row.max_attempts ? queued : failed;
+        if (row.status === queued) row.available_at = now;
         row.lease_token = row.lease_expires_at = row.worker_id = null;
         state.events.push({ event: 'recovered', status: row.status });
     } else if (/attempts = attempts \+ 1/.test(text)) {

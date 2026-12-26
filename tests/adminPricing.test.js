@@ -4,50 +4,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const { transformSync } = require('esbuild');
-const React = require('react');
-const { renderToStaticMarkup } = require('react-dom/server');
 const data = require('../lib/adminPricingData');
 const mock = require('../lib/adminPricingMock');
 const { preparePricingVersion } = require('../lib/server/tasks/pricingQuote');
 const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
-const tick = () => new Promise(resolve => setImmediate(resolve));
 const draft = (changes = {}) => ({ action: 'createDraft', modelId: 'demo-price-image', pricingVersion: 'new-v1', effectiveFrom: '2026-11-22T00:00:00Z', unitPriceTenths: '17', ...changes });
 const lifecycle = (action, pricingVersion, modelId = 'demo-price-image') => ({ action, modelId, pricingVersion });
 const apiMeta = { source: 'api', mock: false, writesAvailable: true };
 function apiResult() { const raw = mock.readAdminPricingMock(); raw.clock.fixed = false; return { ok: true, data: raw, error: null, meta: apiMeta }; }
-function elements(tree, predicate) {
-  if (!tree || typeof tree !== 'object') return [];
-  return [...(predicate(tree) ? [tree] : []), ...React.Children.toArray(tree.props?.children).flatMap(child => elements(child, predicate))];
-}
-function harness(gateway) {
-  const slots = []; const effects = []; let index = 0; let writes = 0;
-  const hooks = { ...React,
-    useState(initial) { const i = index++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], next => { writes++; slots[i] = typeof next === 'function' ? next(slots[i]) : next; }]; },
-    useRef(initial) { const i = index++; if (!(i in slots)) slots[i] = { current: initial }; return slots[i]; },
-    useEffect(run) { const i = index++; if (!(i in slots)) { slots[i] = true; effects.push(run); } },
-  };
-  const loaded = { exports: {} };
-  const code = transformSync(read('components/AdminPricing.js'), { loader: 'jsx', format: 'cjs', jsx: 'automatic' }).code;
-  vm.runInNewContext('(function(require,module,exports){' + code + '\n})', { AbortController })(id => id === 'react' ? hooks : id === '@/lib/adminPricingData' ? data : require(id), loaded, loaded.exports);
-  return {
-    render() { index = 0; const child = loaded.exports.default({ gateway }); const tree = child.type(child.props); return { tree, html: renderToStaticMarkup(tree) }; },
-    mount() { for (const run of effects.splice(0)) this.cleanup = run(); }, unmount() { this.cleanup?.(); },
-    click(label, at = 0) { const el = elements(this.render().tree, el => el.type === 'button' && React.Children.toArray(el.props.children).join('') === label)[at]; assert.ok(el, label); assert.ok(!el.props.disabled, label); return el.props.onClick(); },
-    change(type, at, value) { const el = elements(this.render().tree, el => el.type === type)[at]; el.props.onChange({ target: { value } }); },
-    submit() { elements(this.render().tree, el => el.type === 'form')[0].props.onSubmit({ preventDefault() {} }); },
-    get state() { return slots[1]; }, get writes() { return writes; },
-  };
-}
-async function ready(gateway) { const ui = harness(gateway); ui.render(); ui.mount(); await tick(); return ui; }
-function fill(ui, changes = {}) {
-  ui.change('select', 1, changes.modelId || 'demo-price-image');
-  ui.change('input', 0, changes.pricingVersion || 'new-ui');
-  ui.change('input', 1, changes.amount ?? '1.7');
-  ui.change('input', 2, changes.effectiveFrom || '2026-11-22T00:00:00Z');
-}
 
 test('读取与命令统一结果契约、能力元数据、独立可复制DTO及固定演示时钟', async () => {
   const gateway = data.createAdminPricingGateway();
@@ -199,79 +164,38 @@ test('纯投影不读取额外秘密字段，拒绝非法模型/模板/金额/�
   }
 });
 
-test('实际JSX中文浅色Mock、固定时钟、影响范围、图片/视频详情与组合模型筛选', async () => {
-  const ui = await ready(); const html = ui.render().html;
-  for (const text of ['演示数据 / Mock，非真实定价', '固定演示时钟（永不推进，非实时）', '2026-11-19T08:00:00Z', '不改历史报价、不收费', '版本列表 / 时间轴', '不自动回退旧版', 'step-up', '未实现这些安全门禁', 'bg-white']) assert.ok(html.includes(text), text);
-  assert.equal(ui.state.form.amount, '');
-  ui.change('select', 0, 'demo-price-video'); ui.click('查看价格与单位', 0);
-  for (const text of ['video_duration_fps', 'credit / 秒', '[1, 3000) ms', '30 fps：系数 3/2', '最终向上取整']) assert.ok(ui.render().html.includes(text), text);
-  assert.doesNotMatch(renderToStaticMarkup(elements(ui.render().tree, el => el.props['aria-label'] === '定价版本时间轴')[0]), /demo-price-image/);
-  ui.change('select', 0, 'demo-price-image'); ui.click('查看价格与单位', 0);
-  assert.match(ui.render().html, /credit \/ 张/); assert.match(ui.render().html, /maxOutputCount=1/);
-  ui.click('关闭详情'); assert.equal(ui.state.selected, '');
-  ui.change('select', 0, 'unknown'); assert.match(ui.render().html, /没有匹配的定价版本/);
-});
-
-test('实际草稿表单校验/预览取消/确认发布，重复确认只执行一次，重新挂载恢复', async () => {
-  const ui = await ready(); const before = ui.state.data;
-  fill(ui, { amount: '1.01' }); ui.submit(); assert.match(ui.render().html, /最多一位小数/); assert.equal(ui.state.pending, null);
-  fill(ui); ui.submit(); assert.equal(ui.state.data, before); assert.match(ui.render().html, /统一档位单价：1.7 credit/);
-  ui.click('取消预览'); assert.equal(ui.state.data, before);
-  ui.submit(); const confirm = elements(ui.render().tree, el => el.type === 'button' && el.props.children === '确认操作')[0];
-  await Promise.all([confirm.props.onClick(), confirm.props.onClick()]);
-  assert.equal(ui.state.data.versions.length, before.versions.length + 1);
-  await confirm.props.onClick(); assert.equal(ui.state.data.versions.length, before.versions.length + 1);
-  ui.click('发布版本'); assert.equal(ui.state.data.versions.at(-1).publishedAt, null); await ui.click('确认操作');
-  assert.equal(ui.state.data.versions.at(-1).publishedAt, before.clock.asOf);
-  assert.match(ui.render().html, /仅演示：本页内存已更新/);
-  ui.unmount(); assert.deepEqual((await ready()).state.data, before);
-});
-
-test('实际取消未生效/撤销已生效均预览可取消，撤销最新头无回退', async () => {
-  const ui = await ready(); ui.change('select', 0, 'demo-price-image'); const before = ui.state.data;
-  ui.click('取消未生效版本'); ui.click('取消预览'); assert.equal(ui.state.data, before);
-  ui.click('取消未生效版本'); await ui.click('确认操作');
-  assert.equal(ui.state.data.versions.find(row => row.config.pricingVersion === 'demo-v3').cancelledAt, before.clock.asOf);
-  ui.click('撤销已生效版本', 0); ui.click('取消预览'); assert.equal(data.selectPricingHead(ui.state.data, 'demo-price-image').available, true);
-  ui.click('撤销已生效版本', 0); await ui.click('确认操作');
-  assert.equal(data.selectPricingHead(ui.state.data, 'demo-price-image').available, false);
-  assert.match(ui.render().html, /无可用版本（不回退旧版）/);
-});
-
-test('实际UI通过注入API gateway执行，不绑定Mock；命令失败不改数据且不显示内部错误', async () => {
-  let commands = 0;
-  const gateway = data.createAdminPricingGateway({ transport: { meta: apiMeta, read: async () => apiResult(), command: async () => { commands++; throw new Error('内部秘密'); } } });
-  const ui = await ready(gateway); assert.match(ui.render().html, /API 数据源/); assert.doesNotMatch(ui.render().html, /演示数据 \/ Mock，非真实定价/);
-  const before = ui.state.data; fill(ui); ui.submit(); ui.click('取消预览'); assert.equal(commands, 0);
-  ui.submit(); await ui.click('确认操作'); assert.equal(commands, 1); assert.equal(ui.state.data, before);
-  assert.match(ui.render().html, /TRANSPORT_FAILED/); assert.doesNotMatch(ui.render().html, /内部秘密|本页内存已更新/);
-});
-
-test('异步UI只读能力隐藏写入、读取失败无fallback、卸载中止并忽略迟到响应', async () => {
-  const readonly = data.createAdminPricingGateway({ transport: { meta: { ...apiMeta, writesAvailable: false }, read: async () => ({ ...apiResult(), meta: { ...apiMeta, writesAvailable: false } }) } });
-  const ui = await ready(readonly); assert.match(ui.render().html, /此数据源未开放命令/);
-  const write = elements(ui.render().tree, el => el.type === 'button' && el.props.children === '预览新增草稿')[0]; assert.equal(write.props.disabled, true);
-  const failed = await ready(data.createAdminPricingGateway({ transport: { meta: apiMeta, read: async () => { throw new Error('内部秘密'); } } }));
-  assert.match(failed.render().html, /未回退到 Mock/); assert.doesNotMatch(failed.render().html, /demo-price|内部秘密/);
-  let resolve; let signal;
-  const pending = data.createAdminPricingGateway({ transport: { meta: apiMeta, read(input, options) { signal = options.signal; return new Promise(yes => { resolve = yes; }); } } });
-  const late = harness(pending); assert.match(late.render().html, /正在加载/); late.mount(); const writes = late.writes; late.unmount(); assert.equal(signal.aborted, true); resolve(apiResult()); await tick(); assert.equal(late.writes, writes);
-});
-
-test('命令在途重复点击阻止、卸载后迟到命令不写UI状态', async () => {
-  let resolve; let signal; let calls = 0;
-  const gateway = data.createAdminPricingGateway({ transport: { meta: apiMeta, read: async () => apiResult(), command(input, options) { calls++; signal = options.signal; return new Promise(yes => { resolve = yes; }); } } });
-  const ui = await ready(gateway); fill(ui); ui.submit();
-  const confirm = elements(ui.render().tree, el => el.type === 'button' && el.props.children === '确认操作')[0];
-  const waiting = confirm.props.onClick(); confirm.props.onClick(); assert.equal(calls, 1);
-  const writes = ui.writes; ui.unmount(); assert.equal(signal.aborted, true); resolve(apiResult()); await waiting; assert.equal(ui.writes, writes);
+test('按张图片配置在页面投影里解析为单价与上限，非法单价拒绝', () => {
+  const raw = {
+    clock: { asOf: '2026-11-19T08:00:00Z', timeZone: 'UTC', fixed: true },
+    models: [{ id: 'unit-image', name: '按张图片', type: 'image' }],
+    versions: [{ config: { modelId: 'unit-image', modelVersion: 1, pricingVersion: 'u1', enabled: true,
+      templateType: 'image_unit_quantity', currencyUnit: 'credit_tenths', roundingMode: 'ceil_to_atom',
+      precisionVersion: 'integer_rational_ms_v1', roundingModeVersion: 'ceil_to_atom_v1',
+      maxOutputCount: 2, unitPriceTenths: '13', secret: 'private-value' },
+      effectiveFrom: '2026-11-20T00:00:00Z', publishedAt: '2026-11-19T00:00:00Z', cancelledAt: null, revokedAt: null }],
+  };
+  const out = data.adaptSnapshot(raw);
+  assert.deepEqual(out.versions[0].config, { modelId: 'unit-image', modelVersion: 1, pricingVersion: 'u1', enabled: true,
+    templateType: 'image_unit_quantity', currencyUnit: 'credit_tenths', roundingMode: 'ceil_to_atom',
+    precisionVersion: 'integer_rational_ms_v1', roundingModeVersion: 'ceil_to_atom_v1',
+    maxOutputCount: 2, unitPriceTenths: '13' });
+  assert.doesNotMatch(JSON.stringify(out), /private-value/);
+  for (const bad of ['1.1', '-1', '01', undefined]) {
+    const input = JSON.parse(JSON.stringify(raw));
+    if (bad === undefined) delete input.versions[0].config.unitPriceTenths;
+    else input.versions[0].config.unitPriceTenths = bad;
+    assert.throws(() => data.adaptSnapshot(input));
+  }
 });
 
 test('跨模块隔离，无真实网络、存储、owner凭据或金额浮点运算，UI不直接导入Mock', async () => {
-  const models = require('../lib/adminModelsData'); const providers = require('../lib/adminProvidersData'); const analytics = require('../lib/adminAnalyticsData');
-  const before = [await models.loadAdminModels(), await providers.loadAdminProviders(), await analytics.loadAdminAnalytics()];
+  const models = require('../lib/adminModelsData'); const providers = require('../lib/adminProvidersData');
+  const { loadAdminAnalytics } = require('../lib/adminAnalyticsData');
+  const { readAdminAnalyticsMock } = require('../lib/adminAnalyticsMock');
+  const readAnalytics = () => loadAdminAnalytics({ fetcher: async () => Response.json({ data: readAdminAnalyticsMock() }) });
+  const before = [await models.loadAdminModels(), await providers.loadAdminProviders(), await readAnalytics()];
   const gateway = data.createAdminPricingGateway(); await gateway.command(draft()); await gateway.command(lifecycle('revoke', 'demo-v2'));
-  assert.deepEqual([await models.loadAdminModels(), await providers.loadAdminProviders(), await analytics.loadAdminAnalytics()], before);
-  for (const file of ['components/AdminPricing.js', 'lib/adminPricingData.js', 'lib/adminPricingMock.js']) assert.doesNotMatch(read(file), /fetch\s*\(|axios|localStorage|sessionStorage|indexedDB|process\.env|lib\/server|Date\.now|setInterval|parseFloat|toFixed|effectiveFromUs/);
-  assert.doesNotMatch(read('components/AdminPricing.js'), /adminPricingMock|demo-price-image|\.versions\.(?:push|splice)|unitPriceTenths\s*=/);
+  assert.deepEqual([await models.loadAdminModels(), await providers.loadAdminProviders(), await readAnalytics()], before);
+  for (const file of ['lib/adminPricingData.js', 'lib/adminPricingMock.js']) assert.doesNotMatch(read(file), /fetch\s*\(|axios|localStorage|sessionStorage|indexedDB|process\.env|lib\/server|Date\.now|setInterval|parseFloat|toFixed|effectiveFromUs/);
+  assert.doesNotMatch(read('components/AdminPricing.js'), /adminPricingMock|adminPricingData|demo-price-image|\.versions\.(?:push|splice)|unitPriceTenths\s*=|\.command\(|<form/);
 });

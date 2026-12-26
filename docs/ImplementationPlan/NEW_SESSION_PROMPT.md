@@ -14,8 +14,8 @@
 1. `AGENTS.md`（硬约束）
 2. `docs/ImplementationPlan/PAINTTRACK_ONBOARDING.md`（项目现状、文档地图、环境、常见坑）
 3. `docs/ImplementationPlan/PAINTTRACK_DEVELOPMENT_PROCESS.md` —— **按 §10.0 执行控制协议读取 §10.4 最新当前执行卡**；阶段状态速查仅作摘要，不得据此另定下一步
-4. `docs/records/HANDOFF_2026-11-17.md`（当前交接；更早交接仅作历史追溯）
-5. 如果接下来的工作是阶段 6，加读 `docs/records/PHASE6_ACCOUNT_CENTER_PRODUCT_DESIGN.md`；如果涉及数据库，加读 `docs/records/DB_SETUP.md`
+4. `docs/records/HANDOFF_2026-12-14.md`（最新交接；本次阶段 9 图生图 UI 目击见 §0.9；更早交接仅作历史追溯）
+5. 若当前卡列出多条待办，按其依赖和停止条件汇报，只推进用户确认的一小步；某条路线阶段通过不替代另一条路线的验收。按当前卡补读对应专题：账务设计见 `docs/records/PHASE6_ACCOUNT_CENTER_PRODUCT_DESIGN.md`；阶段 9 收费、价格发布与 Mock 目录见 `docs/records/PHASE9_CHARGED_SUBMISSION_SNAPSHOT_DESIGN.md`；涉及数据库加读 `docs/records/DB_SETUP.md`。历史记录和旧会话里的许可不能当作新写入授权。
 
 ## 第二步：核验真实状态（不要只信文档）
 
@@ -31,7 +31,8 @@ npm test
 
 文档可能与实际不一致。**以命令输出为准**；发现不一致要主动指出来，并说明该以哪份为准。
 
-判断标准：`npm test` 要求 `0 failed`；`patch:submodules:check` 要求退出码 0；`git status` 只应出现三个子模块的 `m`，其它改动都要解释来源。
+判断标准：`npm test` 要求 `0 failed`；`patch:submodules:check` 要求退出码 0。
+`git status` 的预期**不是**「干净」：截至 2026-12-01 工作区有约 220 条未提交改动（阶段 8 全部成果都只在工作树里，最后提交为 `766b5e4`，2026-11-21）。先与 `HANDOFF_2026-12-01.md` 第 5 节的数目比对；若明显少于该数目，说明有人的改动被还原了，**必须先报告再动手**，禁止用 `git checkout .` / `git stash` / `reset --hard` 收拾。
 
 ## 第三步：先汇报，不要开工
 
@@ -77,7 +78,7 @@ npm test
 ```
 工作目录 F:\111\QAQ\me\AI Agent\Hub\PaintTrack\PaintTrack。
 按顺序读 AGENTS.md、docs/ImplementationPlan/PAINTTRACK_ONBOARDING.md、
-总体实施计划的 §10.4 与阶段状态速查表、docs/records/HANDOFF_2026-11-17.md。
+总体实施计划的 §10.4 与阶段状态速查表、docs/records/HANDOFF_2026-12-01.md。
 然后用 6 行以内告诉我：项目是什么、现在在哪一步、下一步做什么、依据是哪份文档的哪一节。
 先不要改任何文件，等我确认。
 ```

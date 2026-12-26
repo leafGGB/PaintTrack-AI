@@ -22,7 +22,7 @@ test('admin center exposes bilingual read-only directory and detail states', () 
   assert.match(component, /recentLedger/);
   assert.doesNotMatch(component, /fetch\(`\/api\/admin\/users[^\n]*\{\s*method:\s*'(?:POST|PATCH|DELETE)'/);
   assert.match(read('app/admin/users/page.js'), /<AdminCenter\s*\/>/);
-  assert.match(read('app/zh/admin/users/page.js'), /<AdminCenter locale="zh"\s*\/>/);
+  assert.match(read('components/AdminCenter.js'), /locale = 'zh'/);
 });
 
 // 直接执行组件 JSX 之前的源码，用延迟响应验证请求时序，不复制实现。

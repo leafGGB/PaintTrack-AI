@@ -44,6 +44,8 @@ test('参数只接受登记动作与登记开关，重复/未知/缺值一律拒
     assert.deepEqual(parseArguments(['timeline', '--model-id', 'm1']), { action: 'timeline', options: { 'model-id': 'm1' } });
     assert.deepEqual(parseArguments(['publish', '--config=a.json', '--effective-from', '@1800000000', '--dry-run']),
         { action: 'publish', options: { config: 'a.json', 'effective-from': '@1800000000', 'dry-run': 'true' } });
+    assert.deepEqual(parseArguments(['publish', '--config=a.json', '--immediate', '--reason', 'upstream changed', '--cancel-scheduled-versions=v1,v2']),
+        { action: 'publish', options: { config: 'a.json', immediate: 'true', reason: 'upstream changed', 'cancel-scheduled-versions': 'v1,v2' } });
     // --dry-run 是布尔开关，不能吞掉后面的参数值。
     assert.equal(parseArguments(['publish', '--dry-run', '--config=a.json', '--effective-from=@1800000000']).options.config, 'a.json');
     for (const [argv, reason] of [
@@ -55,6 +57,12 @@ test('参数只接受登记动作与登记开关，重复/未知/缺值一律拒
         [['timeline', 'm1'], 'ARGUMENT_INVALID'],
         [['publish', '--config', 'a.json'], 'ARGUMENT_REQUIRED'],
         [['publish', '--config=', '--effective-from=@1'], 'ARGUMENT_VALUE_REQUIRED'],
+        [['publish', '--config=a.json', '--immediate'], 'IMMEDIATE_REASON_REQUIRED'],
+        [['publish', '--config=a.json', '--immediate=false', '--effective-from=@1'], 'ARGUMENT_INVALID'],
+        [['publish', '--config=a.json', '--dry-run=false', '--effective-from=@1'], 'ARGUMENT_INVALID'],
+        [['publish', '--config=a.json', '--immediate', '--reason=x', '--effective-from=@1'], 'PUBLICATION_OPTIONS_CONFLICT'],
+        [['publish', '--config=a.json', '--reason=x', '--effective-from=@1'], 'PUBLICATION_OPTIONS_CONFLICT'],
+        [['publish', '--config=a.json', '--cancel-scheduled-versions=v1', '--effective-from=@1'], 'PUBLICATION_OPTIONS_CONFLICT'],
     ]) assert.throws(() => parseArguments(argv), (error) => error.reason === reason, `${argv.join(' ')} -> ${reason}`);
 });
 
@@ -185,6 +193,16 @@ test('dry-run 只做本地校验，绝不建立连接', async () => {
         assert.equal(result.effectiveFromUs, '1800000000000000');
         assert.match(result.configHash, /^[0-9a-f]{64}$/);
         assert.equal(JSON.parse(printed).pricingVersion, 'v1');
+        const immediate = await main({
+            argv: ['publish', '--config', file, '--immediate', '--reason=private audit text', '--cancel-scheduled-versions=b, a', '--dry-run'],
+            env: {}, output: { write() {} }, PoolImpl,
+        });
+        assert.equal(touched, false);
+        assert.equal(immediate.publicationMode, 'immediate');
+        assert.equal(immediate.effectiveFromUs, null);
+        assert.equal(immediate.scheduleChecked, false);
+        assert.deepEqual(immediate.cancelScheduledVersions, ['a', 'b']);
+        assert.equal(Object.hasOwn(immediate, 'reason'), false);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -215,4 +233,8 @@ test('失败时输出稳定错误码并以非零退出码结束，不泄露连�
     assert.equal(shortFailure(Object.assign(new Error('x'), { reason: 'EFFECTIVE_TIME_INVALID' })).code, 'EFFECTIVE_TIME_INVALID');
     assert.deepEqual(shortFailure(Object.assign(new Error('x'), { code: '42501' })), { message: '数据库拒绝了该操作：当前身份不能切换到专用账务 owner。', code: 'PUBLISH_SET_ROLE_DENIED' });
     assert.equal(shortFailure(new Error('boom')).code, 'PRICING_PUBLISH_FAILED');
+    assert.equal(shortFailure(Object.assign(new Error('SCHEDULE_CONFLICT'), { code: '23514' })).code, 'SCHEDULE_CONFLICT');
+    assert.equal(shortFailure(Object.assign(new Error('PRICING_CANCEL_TOO_LATE'), { code: '23514' })).code, 'SCHEDULE_CONFLICT');
+    assert.equal(shortFailure(Object.assign(new Error('PRICING_CLOCK_CONFLICT'), { code: '23514' })).code, 'PRICING_CLOCK_CONFLICT');
+    assert.equal(shortFailure(Object.assign(new Error('SCHEDULE_CONFLICT'), { code: 'XX000' })).code, 'PRICING_PUBLISH_FAILED');
 });

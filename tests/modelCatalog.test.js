@@ -39,6 +39,32 @@ test('media filter distinguishes absent, valid, invalid, and duplicate values', 
     assert.equal(parseMediaFilter(new URLSearchParams('media=image&media=video')), undefined);
 });
 
+test('list treats the null "no filter" signal as absent instead of raising a query error', async () => {
+    // #119 在非空目录下复现过：无参请求把 null 传给 list() → TypeError → 被 handler 归为 503。
+    const pool = poolWith([row()]);
+    const catalog = await createModelCatalogService({ pool }).list({ mediaType: null });
+
+    assert.equal(catalog.models.length, 1);
+    assert.deepEqual(pool.calls[0].values, [null]);
+    assert.match(pool.calls[0].text, /\(\$1::text IS NULL OR media_type = \$1\)/);
+});
+
+test('an empty enabled model directory returns an empty catalog for the UI', async () => {
+    const pool = poolWith([]);
+    const catalog = await createModelCatalogService({ pool }).list({ mediaType: 'image' });
+    assert.deepEqual(catalog.models, []);
+    assert.match(catalog.etag, /^\"[0-9a-f]{64}\"$/);
+});
+
+test('list still rejects an unknown media filter without touching the database', async () => {
+    const pool = poolWith([]);
+    await assert.rejects(
+        () => createModelCatalogService({ pool }).list({ mediaType: 'audio' }),
+        /mediaType must be image or video/,
+    );
+    assert.equal(pool.calls.length, 0);
+});
+
 test('catalog reads only the constrained public database view and returns all safe fields', async () => {
     const pool = poolWith([row()]);
     const catalog = await createModelCatalogService({ pool }).list({ mediaType: 'image' });

@@ -34,14 +34,15 @@ export function middleware(request) {
 
     // API 授权由 Node Route Handler 查询实时数据库执行，禁止外部 rewrite 绕过。
 
-    // Plain response header carrying the locale derived from the URL path
-    // (same "set in middleware, read via headers() in the root layout"
-    // trick the main muapi client uses — see docs/localization.md).
+    // RootLayout reads the request header. The admin console is Chinese even without a prefix.
+    const locale = url.pathname === '/admin' || url.pathname.startsWith('/admin/')
+        ? 'zh' : getLocaleFromPathname(url.pathname);
+    requestHeaders.set('x-locale', locale);
     const response = NextResponse.next({ request: { headers: requestHeaders } });
-    response.headers.set('x-locale', getLocaleFromPathname(url.pathname));
+    response.headers.set('x-locale', locale);
     response.headers.set('x-request-id', requestId);
     addSecurityHeaders(response);
-    if (['/register', '/verify-email', '/login', '/account', '/zh/account', '/dev/mailbox', '/dev/authorization'].includes(url.pathname) || url.pathname.startsWith('/api/auth/') || url.pathname.startsWith('/api/dev/mailbox')) {
+    if (['/register', '/verify-email', '/login', '/account', '/zh/account', '/en/account', '/dev/mailbox', '/dev/authorization'].includes(url.pathname) || url.pathname.startsWith('/api/auth/') || url.pathname.startsWith('/api/dev/mailbox')) {
         response.headers.set('Referrer-Policy', 'no-referrer');
         response.headers.set('Cache-Control', 'no-store');
     }

@@ -144,11 +144,11 @@ if (require.main !== module) {
                 providerInstance: { id: binding.providerInstanceId, enabled: true, configVersion: 1,
                     credentialVersion: binding.credentialVersion, adapterType: binding.adapterType },
                 providerModel: { id: 'upstream-image', enabled: true, validationState: 'verified', mediaType: 'image',
-                    capabilities: { operations: ['image.generate'] }, upstreamModelName: binding.upstreamModel,
+                    capabilities: { operations: ['image.generate'], qualityTiers: ['1k'] }, upstreamModelName: binding.upstreamModel,
                     adapterVersion: '1', operationProfile: 'image.generate', requestMappingVersion: 1, responseMappingVersion: 1 },
             }] };
         const catalog = { async getLogicalModel(id) { return id === model.logicalModelId ? model : null; } };
-        const payload = { logicalModelId: model.logicalModelId, prompt: 'Test image', outputCount: 1 };
+        const payload = { logicalModelId: model.logicalModelId, prompt: 'Test image', outputCount: 1, qualityTier: '1k' };
         const route = await createModelRouteResolver({ catalog }).resolve({ taskType: 'image.generate', payload });
         const baseTask = { id: 'c2222222-2222-4222-8222-222222222222', lease_token: 'synthetic-lease',
             attempts: 1, task_type: 'image.generate', payload };
@@ -197,8 +197,12 @@ if (require.main !== module) {
             ...[{ providerInstanceId: 'other' }, { credentialRef: 'other' }, { credentialVersion: 2 },
                 { adapterType: 'other' }, { upstreamModel: 'other' }, { role: 'worker' },
                 { baseUrl: 'https://unapproved.example.test/v1' }].map((patch) => [
-                { descriptor: { ...binding, ...patch } }, patch.baseUrl || patch.providerInstanceId || patch.credentialRef || patch.credentialVersion
+                { descriptor: { ...binding, ...patch } }, patch.baseUrl || patch.providerInstanceId || patch.credentialRef || patch.credentialVersion || patch.upstreamModel
                     ? 'PROVIDER_BINDING_DENIED' : 'PROVIDER_CONFIG_INVALID', 0,
+            ]),
+            // 模型名不再有代码白名单：未批准的名字是"绑定不匹配"，形态非法才是"配置无效"。
+            ...[{ upstreamModel: 'bad name' }, { upstreamModel: '' }].map((patch) => [
+                { descriptor: { ...binding, ...patch } }, 'PROVIDER_CONFIG_INVALID', 0,
             ]),
             ...['http://127.0.0.1/v1', 'https://provider.example.test/v1?token=x'].map((baseUrl) => [
                 { descriptor: { ...binding, baseUrl } }, 'PROVIDER_CONFIG_INVALID', 0,

@@ -20,17 +20,17 @@ test('assets client only reads same-origin authenticated safe DTO', async () => 
     assert.equal(options.credentials, 'same-origin'); assert.equal(options.cache, 'no-store');
     return response({ accountId, items: [{ ...item, storageKey: 'must-not-copy' }], nextCursor: null });
   } });
-  assert.deepEqual(page.items, [item]);
+  assert.deepEqual(page.items, [{ ...item, expiresAt: null }]);
 });
 test('all assets preserve mixed server order and validate MIME for each item', async () => {
   const videoId = '20000000-0000-4000-8000-000000000002';
-  const video = { ...item, id: videoId, mediaType: 'video', mimeType: 'video/mp4', resultUrl: `/api/assets/${videoId}/content` };
+  const video = { ...item, id: videoId, mediaType: 'video', mimeType: 'video/mp4', expiresAt: '2099-11-28T01:00:00.382919Z', resultUrl: `/api/assets/${videoId}/content` };
   const mixed = { accountId, items: [video, item], nextCursor: 'next' };
   assert.deepEqual(await getAssets({ accountId, media: 'all', cursor: 'previous', fetchImpl: async (url) => {
     assert.equal(url, '/api/assets?media=all&limit=20&cursor=previous');
     return response(mixed);
-  } }), mixed);
-  for (const [media, candidate] of [['image', video], ['all', { ...video, mimeType: 'image/png' }], ['all', { ...video, mediaType: 'audio' }]]) {
+  } }), { ...mixed, items: [video, { ...item, expiresAt: null }] });
+  for (const [media, candidate] of [['image', video], ['all', { ...video, mimeType: 'image/png' }], ['all', { ...video, mediaType: 'audio' }], ['all', { ...video, expiresAt: 'not-a-timestamp' }]]) {
     await assert.rejects(getAssets({ accountId, media, fetchImpl: async () => response({ ...mixed, items: [candidate] }) }), { code: 'INVALID_ASSETS_RESPONSE' });
   }
 });
@@ -60,7 +60,13 @@ test('Studio loads per-tool entries and defers panels until visited without disc
     assert.equal(component, entry);
     assert.match(fs.readFileSync(path.join(studioRoot, pkg.exports[`./${entry}`]), 'utf8'), /export\s+default/);
   }
-  assert.equal([...shell.matchAll(/<StudioPanel active=\{activeTab === '/g)].length, 15);
+  // Only the read-only workflow list leaves the cached panels: re-entry must reload the catalog.
+  const cachedTabs = [...shell.matchAll(/<StudioPanel active=\{activeTab === '([^']+)'/g)].map(match => match[1]);
+  assert.deepEqual(cachedTabs.sort(), [
+    'agents', 'ai-influencer', 'apps', 'audio', 'body-swap', 'cinema', 'clipping', 'image',
+    'layers', 'lipsync', 'marketing', 'motion-control', 'vibe-motion', 'video',
+  ]);
+  assert.match(shell, /activeTab === 'workflows' && \(\s*<BuiltinWorkflowStudio key=\{currentUser\.id\}/);
   assert.match(shell, /activeTab === 'assets' && <AssetsStudio/);
   assert.match(shell, /activeTab === 'design-agent' && \(\s*<DesignAgentStudio/);
   const panel = shell.match(/function StudioPanel\([\s\S]+?\n\}/)[0];

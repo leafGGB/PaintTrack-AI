@@ -8,10 +8,13 @@ const { sql } = require('drizzle-orm');
 const { fork } = require('node:child_process');
 const queue = require('../lib/server/worker/taskQueue');
 const { parseDatabaseTarget, assertDistinctRuntimeIdentity, assertIsolatedTestTarget } = require('../lib/server/db/testIsolation');
-const { adminModelsOwnerRole, ledgerOwnerRole, migrateDatabase, prepareAdminModelsOwner, prepareLedgerOwner } = require('../lib/server/db/migrate');
+const { adminModelsOwnerRole, adminPricingOwnerRole, adminProvidersOwnerRole, adminTaskActionsOwnerRole, ledgerOwnerRole, workflowOwnerRole, migrateDatabase, prepareAdminModelsOwner, prepareAdminPricingOwner, prepareAdminProvidersOwner, prepareAdminTaskActionsOwner, prepareLedgerOwner, prepareWorkflowOwner } = require('../lib/server/db/migrate');
 // 本地 mock 路由 fixture 需要真实的 objectStore 才能走完归档路径；
 // 用内存实现即可，验收结束后随进程释放，不落盘。
 const { MemoryObjectStore } = require('../lib/server/storage/memoryObjectStore');
+// 派发日志的写入必须用生产模块来验：手写 SQL 与生产 SQL 一旦分叉，
+// 权限验收就是假绿（曾经如此——裸 INSERT 通过，带 ON CONFLICT 的版本在真实 PG 上 42501）。
+const { createTrialDispatchLog, TRIAL_DISPATCH_LOG_CODES } = require('../lib/server/providers/trialDispatchLog');
 
 const root = path.resolve(__dirname, '..');
 const quote = (value) => `"${value.replaceAll('"', '""')}"`;
@@ -57,6 +60,26 @@ const safeErrorHint = (error) => {
     return text || undefined;
 };
 
+// Drizzle rolls the whole pending batch back, so its journal tail cannot identify the failed statement.
+// Match against the local migration files, but only persist identifiers and positions, never SQL text or values.
+function migrationErrorLocation(error, files, journal) {
+    const errors = nestedErrors(error);
+    const query = errors.find(item => typeof item.query === 'string')?.query;
+    const pg = errors.find(item => /^[0-9A-Z]{5}$/.test(item.code));
+    const matches = files.flatMap((file, index) => file.sql.flatMap((stmt, statementIndex) => (
+        query && stmt === query ? [{ migrationTag: journal.entries[index].tag, migrationStatement: statementIndex + 1 }] : []
+    )));
+    const position = (value) => /^[1-9]\d*$/.test(value) ? Number(value) : undefined;
+    const functionName = [pg?.internalQuery, pg?.where].filter(value => typeof value === 'string').join('\n')
+        .match(/\b(workflow_worker_readiness_[a-z_]+)\s*["(]/)?.[1];
+    return {
+        ...(matches.length === 1 ? matches[0] : {}),
+        sqlPosition: position(pg?.position),
+        internalSqlPosition: position(pg?.internalPosition),
+        readinessFunction: functionName,
+    };
+}
+
 const safeAssertionHint = (error) => error?.name === 'AssertionError' ? safeErrorHint(error) : undefined;
 // 只回写受控的源码位置（fixture 或验收脚本），不输出异常正文，避免凭据或 SQL 参数落盘。
 const sourceLocation = (error) => {
@@ -78,6 +101,15 @@ function localAdminUrl(value) {
         throw new Error('管理员连接只允许指向本机 postgres 管理数据库');
     }
     return url.href;
+}
+
+function expectedIndexColumns(columns) {
+    return columns.map((column) => {
+        const direction = column.asc === false ? 'DESC' : 'ASC';
+        const defaultNulls = direction === 'DESC' ? 'first' : 'last';
+        const nulls = column.nulls && column.nulls !== defaultNulls ? ` NULLS ${column.nulls.toUpperCase()}` : '';
+        return `${column.expression}${direction === 'DESC' ? ' DESC' : ''}${nulls}`;
+    }).join(', ');
 }
 
 function makeDatabaseUrl(template, role, password, database) {
@@ -311,13 +343,66 @@ async function checkDatabase({ runtimeUrl, workerUrl, migrationUrl, adminUrl, ru
         const before0032 = (await client.query('SELECT id, hash, created_at FROM public.__drizzle_migrations ORDER BY id')).rows;
         assert.equal(before0032.length, before0021.length + 11, '非空0020→0031应追加十一条迁移');
         assert.deepEqual(before0032.slice(0, before0021.length), before0021);
-        await migrateDatabase(config);
-        await migrateDatabase(config);
+        const immediateIndex = journal.entries.findIndex(entry => entry.tag === '0049_pricing_immediate_publication');
+        let legacyPricing;
+        const projection = 'public.pricing_versions_for_submission(uuid)';
+        if (immediateIndex !== -1) {
+            await migrateDatabase(config, { migrate: async (database, settings) => {
+                await database.dialect.migrate(readMigrationFiles(settings).slice(0, immediateIndex), database.session, settings);
+            } });
+            const isolatedAdmin = new URL(adminUrl);
+            isolatedAdmin.pathname = new URL(migrationUrl).pathname;
+            legacyPricing = await withClient(isolatedAdmin.href, async (admin) => {
+                const pk = crypto.randomUUID();
+                const modelId = `migration-price-${pk}`;
+                await admin.query(`INSERT INTO public.logical_models(id,logical_model_id,display_name,media_type,supported_operations,enabled) VALUES ($1,$2,'Migration pricing probe','image','["image.generate"]',true)`, [pk, modelId]);
+                const config = { modelId, modelVersion: 1, pricingVersion: 'pre-0049', enabled: true,
+                    templateType: 'image_unit_quantity', currencyUnit: 'credit_tenths', roundingMode: 'ceil_to_atom',
+                    precisionVersion: 'integer_rational_ms_v1', roundingModeVersion: 'ceil_to_atom_v1',
+                    maxOutputCount: 1, unitPriceTenths: '7' };
+                const effectiveFromUs = (await admin.query('SELECT ((floor(extract(epoch FROM clock_timestamp()))+600)*1000000)::text AS us')).rows[0].us;
+                const prepared = require('../lib/server/tasks/pricingQuote').preparePricingVersion({ config, effectiveFromUs,
+                    publishedAtUs: null, revokedAtUs: null, cancelledAtUs: null });
+                const result = await admin.query(`INSERT INTO public.pricing_versions(logical_model_pk,pricing_version,config,config_hash,effective_from_us)
+                    VALUES($1,'pre-0049',$2,$3,$4) RETURNING *`, [pk, prepared.config, prepared.configHash, effectiveFromUs]);
+                await admin.query(`GRANT EXECUTE ON FUNCTION ${projection} TO ${quote(runtimeRole)} WITH GRANT OPTION`);
+                return { pk, row: result.rows[0] };
+            });
+        }
+        try {
+            await migrateDatabase(config);
+            await migrateDatabase(config);
+        } catch (error) {
+            const { migrationConfig } = require('../lib/server/db/migrate');
+            const location = migrationErrorLocation(error, readMigrationFiles(migrationConfig), journal);
+            record('补齐或复跑迁移失败', 'failed', { code: safeCode(error), ...location });
+            throw error;
+        }
+        if (legacyPricing) {
+            const isolatedAdmin = new URL(adminUrl);
+            isolatedAdmin.pathname = new URL(migrationUrl).pathname;
+            await withClient(isolatedAdmin.href, async (admin) => {
+                const { rows } = await admin.query('SELECT * FROM public.pricing_versions WHERE id=$1', [legacyPricing.row.id]);
+                assert.deepEqual(rows, [{ ...legacyPricing.row, publication_mode: 'scheduled', publication_intent: null, publication_audit: null }]);
+                const acl = await admin.query(`SELECT a.is_grantable FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+                    JOIN pg_roles r ON a.grantee=r.oid WHERE p.oid=$1::regprocedure AND r.rolname=$2 AND a.privilege_type='EXECUTE'`, [projection, runtimeRole]);
+                assert.deepEqual(acl.rows, [{ is_grantable: true }]);
+                // Web CONNECT/USAGE are initialized later; test the migrated function shape here and its ACL above.
+                const projected = await admin.query('SELECT * FROM public.pricing_versions_for_submission($1)', [legacyPricing.pk]);
+                assert.equal(projected.rows[0].publication_mode, 'scheduled');
+                assert.equal(Object.hasOwn(projected.rows[0], 'publication_audit'), false);
+                assert.equal(Object.hasOwn(projected.rows[0], 'publication_intent'), false);
+                await admin.query(`REVOKE EXECUTE ON FUNCTION ${projection} FROM ${quote(runtimeRole)}`);
+            });
+            record('0048→0049 非空预约行保留原值，收费投影复制具名 EXECUTE 和 grant option', 'passed');
+        }
         const after = await client.query('SELECT id, hash, created_at FROM public.__drizzle_migrations ORDER BY id');
-        assert.equal(after.rows.length, before0032.length + 1);
+        // 这里不能写死"只追加 1 条"（原断言假设 0032 是 journal 末条）。
+        // 每次新增迁移都会让该假设失效，进而把"脚本没跟上"误报成迁移缺陷。
+        assert.equal(after.rows.length, journal.entries.length, '完整迁移应补齐 journal 中尚未应用的迁移');
         assert.deepEqual(after.rows.slice(0, before0032.length), before0032);
         await assertLegacyRowsRemainUnrouted(migrationUrl, legacy);
-        record('管理员模型投影 0031→0032 增量与重复迁移保留历史', 'passed');
+        record('管理员模型投影与任务核查 0031→0032 增量及后续重复迁移保留历史', 'passed');
         await require('../tests/fixtures/route-snapshot-constraints-postgres.cjs').checkRouteSnapshotConstraints(client, record);
         const totpColumn = await client.query(`SELECT data_type, is_nullable FROM information_schema.columns
             WHERE table_schema='public' AND table_name='admin_mfa_factors' AND column_name='last_totp_counter'`);
@@ -341,8 +426,19 @@ async function checkDatabase({ runtimeUrl, workerUrl, migrationUrl, adminUrl, ru
         const tables = await client.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename");
         assert.deepEqual(tables.rows.map((row) => row.tablename), ['__drizzle_migrations', ...Object.values(snapshot.tables).map((table) => table.name)].sort());
         for (const table of Object.values(snapshot.tables)) {
-            const columns = await client.query(`SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns
-                WHERE table_schema='public' AND table_name=$1 ORDER BY ordinal_position`, [table.name]);
+            // information_schema.columns hides columns of tables for which the current role has no
+            // privilege. The workflow tables intentionally belong to workflow_owner, so inspect
+            // PostgreSQL's catalog metadata here without granting migration or runtime table access.
+            const columns = await client.query(`SELECT a.attname AS column_name,
+                    pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
+                    CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END AS is_nullable,
+                    pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS column_default
+                FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+                WHERE n.nspname='public' AND c.relname=$1 AND a.attnum > 0 AND NOT a.attisdropped
+                ORDER BY a.attnum`, [table.name]);
             const actualColumnNames = columns.rows.map((row) => row.column_name).sort(compareText);
             const expectedColumnNames = Object.keys(table.columns).sort(compareText);
             assert.deepEqual(actualColumnNames, expectedColumnNames, `public.${table.name} 列集合与迁移快照不符`);
@@ -361,7 +457,8 @@ async function checkDatabase({ runtimeUrl, workerUrl, migrationUrl, adminUrl, ru
                 const found = indexes.rows.find((row) => row.indexname === index.name);
                 assert.ok(found);
                 assert.equal(found.indexdef.startsWith('CREATE UNIQUE INDEX'), index.isUnique);
-                assert.ok(found.indexdef.includes(`(${index.columns.map((column) => column.expression).join(', ')})`));
+                const expectedColumns = expectedIndexColumns(index.columns);
+                assert.ok(found.indexdef.includes(`(${expectedColumns})`), `public.${table.name}.${index.name} columns/direction mismatch`);
             }
             assert.ok(indexes.rows.some((row) => row.indexname === `${table.name}_pkey` && row.indexdef.includes('UNIQUE')));
         }
@@ -377,15 +474,41 @@ async function checkDatabase({ runtimeUrl, workerUrl, migrationUrl, adminUrl, ru
         const permissions = require('../lib/server/db/runtimePermissions');
         await permissions.grantWebRuntimePermissions(client, runtimeRole);
         await permissions.grantWorkerRuntimePermissions(client, workerRole);
-        await permissions.grantCleanupRuntimePermissions(client, cleanupRole);
+        const permissionAdminUrl = new URL(adminUrl);
+        permissionAdminUrl.pathname = `/${new URL(runtimeUrl).pathname.slice(1)}`;
+        await withClient(permissionAdminUrl.href, (adminClient) => permissions.grantCleanupRuntimePermissions(client, cleanupRole, {
+            adminClient,
+            ownerRole: adminModelsOwnerRole(new URL(runtimeUrl).pathname.slice(1)),
+            migrationRole,
+        }));
         await client.query(`GRANT SELECT ON public.users TO ${quote(bootstrapRole)}`);
         await client.query(`GRANT INSERT (email,password_hash,email_verified_at,role) ON public.users TO ${quote(bootstrapRole)}`);
     });
 
     const projectionAdminUrl = new URL(adminUrl);
     projectionAdminUrl.pathname = new URL(runtimeUrl).pathname;
-    await withClient(projectionAdminUrl.href, client => require('../lib/server/db/runtimePermissions').grantAdminModelsProjectionPermission(client, runtimeRole));
+    await withClient(projectionAdminUrl.href, async client => {
+        const permissions = require('../lib/server/db/runtimePermissions');
+        await permissions.grantAdminModelsProjectionPermission(client, runtimeRole);
+        await permissions.grantAdminProvidersProjectionPermission(client, runtimeRole);
+        await permissions.grantAdminPricingProjectionPermission(client, runtimeRole);
+        await permissions.grantAdminAuditProjectionPermission(client, runtimeRole);
+        await permissions.grantAdminProviderCallsProjectionPermission(client, runtimeRole);
+        await permissions.grantAdminModelTogglePermission(client, runtimeRole, adminModelsOwnerRole(new URL(runtimeUrl).pathname.slice(1)), migrationRole);
+        await permissions.grantAdminTaskActionsPermission(client, runtimeRole, adminTaskActionsOwnerRole(new URL(runtimeUrl).pathname.slice(1)), migrationRole);
+        await permissions.grantWorkflowRuntimePermissions(client, runtimeRole, workflowOwnerRole(new URL(runtimeUrl).pathname.slice(1)), migrationRole);
+        await permissions.grantWorkflowWorkerPermission(client, workerRole, workflowOwnerRole(new URL(runtimeUrl).pathname.slice(1)), migrationRole);
+    });
 
+    // 快照正例需要一条真实的 logical_models 行：0021 把约束收紧成「有快照 ⇒ logical_model_pk 非空」，
+    // 而该列有外键指向 logical_models，随便编个 uuid 会 23503 而不是 42501——那会把「权限被拒」
+    // 冒充成「约束命中」。由迁移身份先建一行，Web 只读它（enabled=false，不会进 model_catalog_public）。
+    const snapshotProbeModelId = crypto.randomUUID();
+    await withClient(migrationUrl, (client) => client.query(
+        `INSERT INTO logical_models(id, logical_model_id, display_name, media_type, supported_operations, enabled)
+         VALUES($1,'acceptance-snapshot-probe','Acceptance snapshot probe','image','["image.generate"]'::jsonb,false)`,
+        [snapshotProbeModelId],
+    ));
     await withClient(runtimeUrl, async (client) => {
         const privileges = await client.query(`SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname=current_user`);
         assert.ok(Object.values(privileges.rows[0]).every((value) => value === false));
@@ -403,7 +526,7 @@ async function checkDatabase({ runtimeUrl, workerUrl, migrationUrl, adminUrl, ru
         const expectedTablePrivileges = [
             ...fullDmlTables.flatMap((tablename) => ['DELETE', 'INSERT', 'SELECT', 'UPDATE'].map((priv) => `${tablename}:${priv}`)),
             ...tableSelectTables.map((tablename) => `${tablename}:SELECT`),
-            'email_outbox:INSERT', 'provider_config_audit_events:INSERT',
+            'email_outbox:INSERT',
             'users:DELETE', 'users:SELECT',
         ].sort(compareText);
         const actualTablePrivileges = tablePrivileges.rows.filter((row) => row.granted)
@@ -430,21 +553,49 @@ async function checkDatabase({ runtimeUrl, workerUrl, migrationUrl, adminUrl, ru
         assert.deepEqual(actualUserColumns, expectedUserColumns,
             `runtime 的 users 写权限必须是列级最小集 ${JSON.stringify(privilegeDelta(actualUserColumns, expectedUserColumns))}`);
         record('运行角色表级最小权限与users列级写权限符合清单', 'passed');
-        // assets 的写权限必须是列级最小集：软删除只需要 status/deleted_at/updated_at。
+        // assets 的写权限必须是列级最小集：#100 起 Web 多了「参考图上传」这一条归档路径，
+        // 需要 assetArchive 实际用到的列；除此之外一概不给。
         // 上面的表级清单依赖 has_table_privilege，列级 GRANT 不会让它变 true，
-        // 因此必须单独比对，否则将来误加 storage_key/mime_type 的写权限不会被任何断言发现。
+        // 因此必须单独比对，否则将来误加 owner_id 的写权限不会被任何断言发现。
         const assetColumns = await client.query(`
             SELECT a.attname AS column_name, p.priv,
                    has_column_privilege(current_user, 'public.assets', a.attname, p.priv) AS granted
             FROM pg_attribute a
             CROSS JOIN (VALUES ('INSERT'),('UPDATE')) AS p(priv)
             WHERE a.attrelid='public.assets'::regclass AND a.attnum > 0 AND NOT a.attisdropped`);
-        const expectedAssetColumns = ['deleted_at:UPDATE', 'status:UPDATE', 'updated_at:UPDATE'].sort(compareText);
+        const expectedAssetColumns = [
+            // 上传归档：插 pending 行
+            'media_type:INSERT', 'metadata:INSERT', 'mime_type:INSERT', 'owner_id:INSERT', 'size_bytes:INSERT', 'status:INSERT', 'expires_at:INSERT',
+            // 软删除三列 + 归档收尾写对象键与校验和
+            'deleted_at:UPDATE', 'status:UPDATE', 'updated_at:UPDATE', 'storage_key:UPDATE', 'checksum_sha256:UPDATE',
+        ].sort(compareText);
         const actualAssetColumns = assetColumns.rows.filter((row) => row.granted)
             .map((row) => `${row.column_name}:${row.priv}`).sort(compareText);
         assert.deepEqual(actualAssetColumns, expectedAssetColumns,
             `runtime 的 assets 写权限必须是列级最小集 ${JSON.stringify(privilegeDelta(actualAssetColumns, expectedAssetColumns))}`);
-        record('runtime的assets列级写权限仅为软删除三列', 'passed');
+        record('runtime的assets列级写权限仅为上传归档与软删除所需列', 'passed');
+        // 路由快照四列是 #120 刻意的边界变更（设计 `PHASE9_DB_CATALOG_ROUTING_DESIGN.md` §5.2 / D2）：
+        // Web 必须在**提交事务内**解析目录并写快照，否则只能退回不解析的旧路径、建出 NULL 快照任务。
+        // 但只断言"这四列在"属于假安全——必须断言**整个** INSERT 列集，否则将来误加 status/result
+        // 这类执行期列时没有任何断言会失败（理由与上面 assets 的列级比对完全相同）。
+        // 期望值刻意**手写**而不用 ROUTE_SNAPSHOT_COLUMNS 生成：从实现推导期望等于让断言跟着漂。
+        const taskInsertColumns = await client.query(`
+            SELECT a.attname AS column_name,
+                   has_column_privilege(current_user, 'public.generation_tasks', a.attname, 'INSERT') AS granted
+            FROM pg_attribute a
+            WHERE a.attrelid='public.generation_tasks'::regclass AND a.attnum > 0 AND NOT a.attisdropped`);
+        const expectedTaskInsertColumns = [
+            // 建任务必需八列
+            'available_at:INSERT', 'idempotency_key:INSERT', 'max_attempts:INSERT', 'owner_id:INSERT',
+            'payload:INSERT', 'request_fingerprint:INSERT', 'task_type:INSERT', 'updated_at:INSERT',
+            // 路由快照四列（提交时一次性写入；下方有"不得事后改写"的负例）
+            'logical_model_pk:INSERT', 'route_snapshot:INSERT', 'route_snapshot_hash:INSERT', 'route_snapshot_version:INSERT',
+        ].sort(compareText);
+        const actualTaskInsertColumns = taskInsertColumns.rows.filter((row) => row.granted)
+            .map((row) => `${row.column_name}:INSERT`).sort(compareText);
+        assert.deepEqual(actualTaskInsertColumns, expectedTaskInsertColumns,
+            `runtime 的 generation_tasks 插入权限必须是列级最小集 ${JSON.stringify(privilegeDelta(actualTaskInsertColumns, expectedTaskInsertColumns))}`);
+        record('runtime的generation_tasks列级插入权限恰为建任务八列加快照四列', 'passed');
         for (const text of ["UPDATE users SET role='admin'", "UPDATE users SET email='forbidden@example.test'", "INSERT INTO users(email,password_hash,role) VALUES('forbidden@example.test','invalid','admin')",
             "INSERT INTO users(email,password_hash,role) VALUES('forbidden@example.test','invalid','user')"]) {
             await assert.rejects(client.query(text), (error) => error.code === '42501');
@@ -463,12 +614,62 @@ async function checkDatabase({ runtimeUrl, workerUrl, migrationUrl, adminUrl, ru
             await client.query("UPDATE generation_tasks SET status='cancelled' WHERE id=$1", [task.id]);
             assert.equal((await client.query('SELECT status FROM generation_tasks WHERE id=$1', [task.id])).rows[0].status, 'cancelled');
             record('Web建任务参数化SQL注入往返及取消列正例', 'passed');
+            // #120：快照四列的正例。授权清单对 ≠ 真能写——列级 GRANT 漏一列时，
+            // `has_column_privilege` 的比对会过（若期望值也写错）、而真实提交 42501，
+            // 所以这里按真实提交的语句形状插一行带快照的任务并读回。
+            const routedTask = await client.query(
+                `INSERT INTO generation_tasks(owner_id,idempotency_key,request_fingerprint,task_type,payload,
+                    logical_model_pk,route_snapshot,route_snapshot_version,route_snapshot_hash)
+                 VALUES($1,$2,$3,'image.generate','{}'::jsonb,$6,$4::jsonb,1,$5)
+                 RETURNING id, route_snapshot, route_snapshot_version, route_snapshot_hash`,
+                [crypto.randomUUID(), `accept:web:routed:${crypto.randomUUID()}`, 'c'.repeat(64),
+                    JSON.stringify({ adapterType: 'mock', upstreamModelName: 'acceptance-probe' }), 'e'.repeat(64),
+                    snapshotProbeModelId],
+            );
+            assert.equal(routedTask.rows.length, 1);
+            assert.equal(routedTask.rows[0].route_snapshot.adapterType, 'mock');
+            assert.equal(routedTask.rows[0].route_snapshot.upstreamModelName, 'acceptance-probe');
+            assert.equal(routedTask.rows[0].route_snapshot_version, 1);
+            assert.equal(routedTask.rows[0].route_snapshot_hash, 'e'.repeat(64));
+            record('Web可在提交事务内写入路由快照四列并读回', 'passed');
+            // #100：参考图上传的正例。走的是 assetArchive 的实际 SQL 形状——
+            // 先插 pending（storage_key 必须为 NULL），再转 ready 并写 storage_key/checksum。
+            const uploadOwner = crypto.randomUUID();
+            const upload = await client.query(
+                `INSERT INTO assets(owner_id,media_type,mime_type,size_bytes,metadata,status,expires_at)
+                 VALUES($1,'image','image/png',8,$2::jsonb,'pending',NULL) RETURNING id,status,storage_key,expires_at`,
+                [uploadOwner, JSON.stringify({ accept: 'upload' })],
+            );
+            assert.equal(upload.rows.length, 1);
+            assert.equal(upload.rows[0].status, 'pending');
+            assert.equal(upload.rows[0].storage_key, null);
+            // 上传行不得登记保留期：传了 7 天，用户「传了但没提交」的参考图会被保留期规则清掉。
+            assert.equal(upload.rows[0].expires_at, null);
+            const uploadId = upload.rows[0].id;
+            await client.query(
+                `UPDATE assets SET status='ready',storage_key=$2,checksum_sha256=$3,updated_at=now()
+                 WHERE id=$1 AND owner_id=$4`,
+                [uploadId, `users/${uploadOwner}/assets/${uploadId}`, 'a'.repeat(64), uploadOwner],
+            );
+            const readyUpload = await client.query('SELECT status,storage_key,checksum_sha256 FROM assets WHERE id=$1', [uploadId]);
+            assert.equal(readyUpload.rows[0].status, 'ready');
+            assert.equal(readyUpload.rows[0].storage_key, `users/${uploadOwner}/assets/${uploadId}`);
+            record('Web参考图上传归档列正例（pending→ready，上传行不登记保留期）', 'passed');
             for (const text of [
-                `INSERT INTO assets(owner_id,media_type) VALUES('${crypto.randomUUID()}','image')`,
+                // storage_key 不在 INSERT 授权里：只能由归档收尾的 UPDATE 写，不能开局自带。
+                `INSERT INTO assets(owner_id,media_type,storage_key) VALUES('${crypto.randomUUID()}','image','users/x/assets/y')`,
+                // owner_id 不可 UPDATE：能改 owner 就等于能把资产送人/抢来。
+                `UPDATE assets SET owner_id='${crypto.randomUUID()}' WHERE id='${uploadId}'`,
                 'UPDATE assets SET mime_type=\'image/png\'',
                 'DELETE FROM assets',
                 `UPDATE generation_tasks SET result='{}'::jsonb WHERE id='${task.id}'`,
                 `UPDATE generation_tasks SET attempts=1 WHERE id='${task.id}'`,
+                // 快照是"提交时定死的路由"。Web 事后不得改写任何一列——能改就能把已建任务
+                // 悄悄指向别的模型/上游，等 Worker 领取时才发现，等于绕开整个路由解析。
+                `UPDATE generation_tasks SET route_snapshot='{}'::jsonb WHERE id='${routedTask.rows[0].id}'`,
+                `UPDATE generation_tasks SET route_snapshot_hash='${'f'.repeat(64)}' WHERE id='${routedTask.rows[0].id}'`,
+                `UPDATE generation_tasks SET route_snapshot_version=2 WHERE id='${routedTask.rows[0].id}'`,
+                `UPDATE generation_tasks SET logical_model_pk=NULL WHERE id='${routedTask.rows[0].id}'`,
                 `DELETE FROM generation_tasks WHERE id='${task.id}'`,
                 'CREATE TABLE public.forbidden_table(id integer)',
                 'CREATE SCHEMA forbidden_schema',
@@ -484,11 +685,14 @@ async function checkDatabase({ runtimeUrl, workerUrl, migrationUrl, adminUrl, ru
                 await assert.rejects(client.query(text), (error) => error.code === '42501');
                 await client.query('ROLLBACK TO SAVEPOINT web_denied');
             }
-            record('Web资产写入/任务执行列及删除/DDL/迁移记录/身份升级权限负例', 'passed');
+            record('Web资产越权列/任务执行列及删除/DDL/迁移记录/身份升级权限负例', 'passed');
         } finally {
             await client.query('ROLLBACK');
         }
     });
+
+    // 快照正例的模型行用完即删：它对后续 fixture 没有价值，留着只会让「目录里有几行」这类断言变脆。
+    await withClient(migrationUrl, (client) => client.query('DELETE FROM logical_models WHERE id=$1', [snapshotProbeModelId]));
 
     // 结构约束由隔离 migration 身份探测；运行身份使用各自独立连接。
     // 每项失败均回滚到 savepoint，不能让权限错误冒充 CHECK 约束命中。
@@ -914,23 +1118,41 @@ async function checkPostgresWorkers({ runtimeUrl, workerUrl, migrationUrl, recor
             if (mode === 'uncooperative') assert.doesNotMatch(child.output, /"status":"stopped"/);
             await noConnections([child]);
             const abandoned = await row(task.id);
-            assert.equal(abandoned.status, 'running');
-            assert.equal(abandoned.attempts, 1);
-            assert.equal(abandoned.lease_token, claim.token);
-            assert.equal(abandoned.last_error, null);
-            assert.equal(abandoned.completed_at, null);
-            await expired(task.id);
-            const recovery = await start('hold');
-            const recovered = await recovery.wait('started');
-            assert.equal(recovered.taskId, task.id);
-            assert.equal(recovered.attempts, 2);
-            assert.notEqual(recovered.token, claim.token);
-            await finish(recovery, task.id);
-            await stop(recovery);
+            if (mode === 'cooperative') {
+                // 协作停止：处理器响应 abort 后返回，Worker 不写任何终态。
+                // 任务留在 running、租约仍归本 Worker，下一任领取时按正常过期回收。
+                assert.equal(abandoned.status, 'running');
+                assert.equal(abandoned.attempts, 1);
+                assert.equal(abandoned.lease_token, claim.token);
+                assert.equal(abandoned.last_error, null);
+                assert.equal(abandoned.completed_at, null);
+                await expired(task.id);
+                const recovery = await start('hold');
+                const recovered = await recovery.wait('started');
+                assert.equal(recovered.taskId, task.id);
+                assert.equal(recovered.attempts, 2);
+                assert.notEqual(recovered.token, claim.token);
+                await finish(recovery, task.id);
+                await stop(recovery);
+            } else {
+                // 非协作停止：处理器永不返回，Worker 放弃后必须留下明确终态。
+                // 停在 running 只会等租约过期被自己重新领取，撞上历史调用护栏把真正原因覆盖掉。
+                assert.equal(abandoned.status, 'failed');
+                assert.equal(abandoned.attempts, 1);
+                assert.equal(abandoned.lease_token, null);
+                assert.equal(abandoned.lease_expires_at, null);
+                assert.equal(abandoned.last_error, 'WORKER_STOPPED');
+                assert.ok(abandoned.completed_at, '放弃必须补齐完成时间');
+            }
             record(mode === 'cooperative' ? '真实Worker协作停止无成功/失败写入且连接释放及恢复' : '真实Worker非协作停止非零退出且连接释放及恢复', 'passed');
         }
         assert.equal((await pool.query("SELECT count(*)::int AS count FROM generation_tasks WHERE task_type='postgres-worker-acceptance'")).rows[0].count, 15);
-        assert.equal((await pool.query("SELECT count(*)::int AS count FROM generation_tasks WHERE task_type='postgres-worker-acceptance' AND (status<>'succeeded' OR lease_token IS NOT NULL OR lease_expires_at IS NOT NULL)")).rows[0].count, 0);
+        // 非协作停止会**有意**留下 failed 终态（放弃的正确结果），所以这里不再要求"只剩 succeeded"。
+        // 仍然必须满足两条：没有任何任务残留租约（残留等于"还有人在跑"），
+        // 且唯一的失败只能来自那次放弃，不能是别的路径顺手写出来的。
+        assert.equal((await pool.query("SELECT count(*)::int AS count FROM generation_tasks WHERE task_type='postgres-worker-acceptance' AND (lease_token IS NOT NULL OR lease_expires_at IS NOT NULL)")).rows[0].count, 0);
+        assert.equal((await pool.query("SELECT count(*)::int AS count FROM generation_tasks WHERE task_type='postgres-worker-acceptance' AND status NOT IN ('succeeded','failed')")).rows[0].count, 0);
+        assert.equal((await pool.query("SELECT count(*)::int AS count FROM generation_tasks WHERE task_type='postgres-worker-acceptance' AND status='failed' AND last_error IS DISTINCT FROM 'WORKER_STOPPED'")).rows[0].count, 0);
     } finally {
         // 只终止本次验收创建的子进程，不触碰任何已有进程或数据库资源。
         try {
@@ -959,25 +1181,34 @@ async function checkWorkerRolePrivileges({ adminUrl, database, record }) {
                 FROM information_schema.column_privileges WHERE grantee=$1 ORDER BY table_name,column_name,privilege_type`, [role]);
             const actual = columns.rows.map((row) => `${row.table_name}.${row.column_name}:${row.privilege_type}`).sort(compareText);
             const expected = [
-                ...['id','task_type','payload','status','attempts','max_attempts','available_at','lease_token','lease_expires_at','worker_id','last_error','created_at','updated_at','completed_at','owner_id','idempotency_key','request_fingerprint','result','cancel_requested_at','logical_model_pk','route_snapshot','route_snapshot_version','route_snapshot_hash'].map((column) => `generation_tasks.${column}:SELECT`),
+                ...['id','task_type','payload','status','attempts','max_attempts','available_at','lease_token','lease_expires_at','worker_id','last_error','created_at','updated_at','completed_at','owner_id','idempotency_key','request_fingerprint','result','cancel_requested_at','logical_model_pk','route_snapshot','route_snapshot_version','route_snapshot_hash','resume_count'].map((column) => `generation_tasks.${column}:SELECT`),
                 ...['status','attempts','available_at','lease_token','lease_expires_at','worker_id','last_error','updated_at','completed_at','result'].map((column) => `generation_tasks.${column}:UPDATE`),
                 ...['id','task_id','attempt_no','provider_name','idempotency_key','provider_job_id','status','worker_id','lease_token','lease_expires_at','last_error_code','created_at','updated_at','recovery_attempts','available_at','provider_instance_id','provider_config_version','credential_ref_version','provider_model_id','logical_model_id','binding_id','binding_version','adapter_type','adapter_version','upstream_model_name','operation_profile','route_snapshot_hash'].map((column) => `provider_calls.${column}:SELECT`),
                 // 15.1 当前边界为表级 INSERT；显式列全，避免从授权实现同源生成期望。
                 ...['id','task_id','attempt_no','provider_name','idempotency_key','provider_job_id','status','worker_id','lease_token','lease_expires_at','last_error_code','created_at','updated_at','recovery_attempts','available_at','provider_instance_id','provider_config_version','credential_ref_version','provider_model_id','logical_model_id','binding_id','binding_version','adapter_type','adapter_version','upstream_model_name','operation_profile','route_snapshot_hash'].map((column) => `provider_calls.${column}:INSERT`),
                 ...['status','provider_job_id','worker_id','lease_token','lease_expires_at','available_at','last_error_code','recovery_attempts','updated_at'].map((column) => `provider_calls.${column}:UPDATE`),
+                // 试跑派发日志是表级 INSERT，information_schema 会把它展开成全部列的 INSERT。
+                ...['id','permit_id','task_id','operation','sequence','dispatched_at'].map((column) => `trial_dispatch_log.${column}:INSERT`),
                 ...['id','owner_id','status'].map((column) => `assets.${column}:SELECT`),
-                ...['owner_id','media_type','mime_type','size_bytes','metadata','status'].map((column) => `assets.${column}:INSERT`),
-                ...['status','storage_key','thumbnail_storage_key','checksum_sha256','updated_at','deleted_at'].map((column) => `assets.${column}:UPDATE`),
+                // 0043：Worker 要按引用取对象，因此需要内容定位列；metadata/checksum 仍不可读。
+                ...['media_type','mime_type','size_bytes','storage_key','deleted_at','expires_at'].map((column) => `assets.${column}:SELECT`),
+                ...['owner_id','media_type','mime_type','size_bytes','metadata','status','expires_at'].map((column) => `assets.${column}:INSERT`),
+                ...['status','storage_key','thumbnail_storage_key','checksum_sha256','updated_at','deleted_at','expires_at'].map((column) => `assets.${column}:UPDATE`),
+                // 输入引用：可读引用行、可在终态释放；不能追加、不能删除引用。
+                ...['task_id','owner_id','asset_id','input_role','contract_version','released_at'].map((column) => `task_input_assets.${column}:SELECT`),
+                ...['released_at','release_reason'].map((column) => `task_input_assets.${column}:UPDATE`),
                 // email_outbox 为表级 SELECT/UPDATE，logical_models 为表级 SELECT。
                 ...['id','idempotency_key','kind','recipient_email','payload_ciphertext','payload_nonce','payload_tag','status','attempts','available_at','locked_at','locked_by','last_error_code','created_at','updated_at','sent_at'].map((column) => `email_outbox.${column}:SELECT`),
                 ...['id','idempotency_key','kind','recipient_email','payload_ciphertext','payload_nonce','payload_tag','status','attempts','available_at','locked_at','locked_by','last_error_code','created_at','updated_at','sent_at'].map((column) => `email_outbox.${column}:UPDATE`),
-                ...['id','logical_model_id','display_name','provider_display_name','media_type','supported_operations','capability_template_key','capability_template_version','parameter_schema','parameter_schema_version','description','icon_key','enabled','sort_order','catalog_version','created_at','updated_at','disabled_at'].map((column) => `logical_models.${column}:SELECT`),
+                ...['id','logical_model_id','display_name','provider_display_name','media_type','supported_operations','capability_template_key','capability_template_version','parameter_schema','parameter_schema_version','description','icon_key','enabled','sort_order','catalog_version','availability_version','created_at','updated_at','disabled_at'].map((column) => `logical_models.${column}:SELECT`),
                 ...['id','slug','display_name','adapter_type','base_url','credential_ref','credential_version','enabled','health_state','config_version','created_at','updated_at','disabled_at'].map((column) => `provider_instances.${column}:SELECT`),
                 ...['id','provider_instance_id','upstream_model_name','media_type','operation_profile','capabilities','parameter_mapping','request_mapping_version','response_mapping_version','validation_state','enabled','created_at','updated_at','disabled_at'].map((column) => `provider_models.${column}:SELECT`),
                 ...['id','logical_model_pk','provider_model_id','priority','is_primary','enabled','binding_version','created_by','updated_by','created_at','updated_at','disabled_at'].map((column) => `model_provider_bindings.${column}:SELECT`),
             ].sort(compareText);
             assert.deepEqual(actual, expected, `Worker 列级权限不符 ${JSON.stringify(privilegeDelta(actual, expected))}`);
             const tableRights = await client.query(`SELECT
+                has_function_privilege($1,'public.admin_model_toggle(uuid,uuid,boolean,integer,text,text,text,text)','EXECUTE') AS model_toggle_execute,
+                has_table_privilege($1,'public.logical_models','UPDATE') AS logical_models_update,
                 has_table_privilege($1,'public.generation_tasks','INSERT') AS task_insert,
                 has_table_privilege($1,'public.generation_tasks','DELETE') AS task_delete,
                 has_table_privilege($1,'public.provider_calls','DELETE') AS call_delete,
@@ -987,26 +1218,65 @@ async function checkWorkerRolePrivileges({ adminUrl, database, record }) {
                 has_table_privilege($1,'public.assets','INSERT') AS asset_insert,
                 has_table_privilege($1,'public.assets','SELECT') AS asset_select,
                 has_table_privilege($1,'public.assets','UPDATE') AS asset_update,
-                has_table_privilege($1,'public.assets','DELETE') AS asset_delete`, [role]);
-            assert.deepEqual(tableRights.rows[0], { task_insert: false, task_delete: false, call_delete: false, audit_insert: false, audit_update: false, audit_delete: false, asset_insert: false, asset_select: false, asset_update: false, asset_delete: false });
+                has_table_privilege($1,'public.assets','DELETE') AS asset_delete,
+                has_table_privilege($1,'public.trial_dispatch_log','INSERT') AS dispatch_insert,
+                has_table_privilege($1,'public.trial_dispatch_log','SELECT') AS dispatch_select,
+                has_table_privilege($1,'public.trial_dispatch_log','UPDATE') AS dispatch_update,
+                has_table_privilege($1,'public.trial_dispatch_log','DELETE') AS dispatch_delete`, [role]);
+            assert.deepEqual(tableRights.rows[0], { model_toggle_execute: false, logical_models_update: false, task_insert: false, task_delete: false, call_delete: false, audit_insert: false, audit_update: false, audit_delete: false, asset_insert: false, asset_select: false, asset_update: false, asset_delete: false, dispatch_insert: true, dispatch_select: false, dispatch_update: false, dispatch_delete: false });
             await client.query(`SET ROLE ${quote(role)}`);
             try {
                 await assert.rejects(client.query("INSERT INTO generation_tasks(owner_id,idempotency_key,request_fingerprint,task_type,payload) VALUES('00000000-0000-4000-8000-000000000010','worker:forbidden:1',$1,'worker-probe','{}')", ['a'.repeat(64)]), (error) => error.code === '42501');
                 await assert.rejects(client.query("UPDATE generation_tasks SET route_snapshot='{}'::jsonb"), (error) => error.code === '42501');
                 await assert.rejects(client.query("UPDATE provider_calls SET idempotency_key='forbidden'"), (error) => error.code === '42501');
+                // 输入引用（0043）：引用行由 Web 在提交事务内建立，Worker 只能读与释放，
+                // 不能自己造一条引用（那等于凭空把别人的素材钉住），也不能删掉引用。
+                await assert.rejects(client.query("INSERT INTO task_input_assets(task_id,owner_id,asset_id,input_role) VALUES('00000000-0000-4000-8000-000000000011','00000000-0000-4000-8000-000000000010','00000000-0000-4000-8000-000000000012','source_image')"), (error) => error.code === '42501');
+                await assert.rejects(client.query('DELETE FROM task_input_assets'), (error) => error.code === '42501');
+                await client.query('SELECT released_at FROM task_input_assets LIMIT 1');
+                await client.query("UPDATE task_input_assets SET released_at=now(), release_reason='succeeded' WHERE false");
                 await assert.rejects(client.query("INSERT INTO provider_config_audit_events(resource_type,resource_id,action,outcome) VALUES('provider_instance','00000000-0000-4000-8000-000000000010','create','succeeded')"), (error) => error.code === '42501');
+                // 试跑派发日志：可以追加"这一次派发"，但读不回、改不了、删不掉。
+                // 带 task_id 写入也要放行——它是对账时的连接键，Worker 必须能写进去。
+                await client.query("INSERT INTO trial_dispatch_log(permit_id,task_id,operation,sequence) VALUES('acceptance-probe','2b5c1f30-9d47-4a61-8c0e-1f7a6d5b3e92','submit',1)");
+                // 生产写入路径本身也要在 Worker 权限下跑通，并验证重放冲突的语义。
+                const dispatchLog = createTrialDispatchLog({ pool: client });
+                await dispatchLog.record({ permitId: 'acceptance-probe-module', taskId: '2b5c1f30-9d47-4a61-8c0e-1f7a6d5b3e92', operation: 'submit', sequence: 1 });
+                await assert.rejects(
+                    dispatchLog.record({ permitId: 'acceptance-probe-module', taskId: null, operation: 'submit', sequence: 1 }),
+                    (error) => error.code === TRIAL_DISPATCH_LOG_CODES.SEQUENCE_CONFLICT,
+                );
+                await assert.rejects(client.query('SELECT 1 FROM trial_dispatch_log LIMIT 1'), (error) => error.code === '42501');
+                await assert.rejects(client.query("UPDATE trial_dispatch_log SET operation='query'"), (error) => error.code === '42501');
+                await assert.rejects(client.query('DELETE FROM trial_dispatch_log'), (error) => error.code === '42501');
             } finally {
                 await client.query('RESET ROLE');
             }
+            await assert.rejects(client.query("INSERT INTO trial_dispatch_log(permit_id,operation,sequence) VALUES('acceptance-probe','submit',1)"), (error) => error.code === '23505');
+            await assert.rejects(client.query("INSERT INTO trial_dispatch_log(permit_id,operation,sequence) VALUES('acceptance-probe','upload',2)"), (error) => error.code === '23514');
+            await assert.rejects(client.query("INSERT INTO trial_dispatch_log(permit_id,operation,sequence) VALUES('acceptance-probe','submit',0)"), (error) => error.code === '23514');
+            await assert.rejects(client.query("INSERT INTO trial_dispatch_log(permit_id,operation,sequence) VALUES('','submit',2)"), (error) => error.code === '23514');
+            // task_id 允许为空（拿不到归属信息时不该阻断派发），但类型必须由数据库兜住。
+            await client.query("INSERT INTO trial_dispatch_log(permit_id,operation,sequence) VALUES('acceptance-probe-null','submit',1)");
+            await assert.rejects(client.query("INSERT INTO trial_dispatch_log(permit_id,task_id,operation,sequence) VALUES('acceptance-probe','not-a-uuid','submit',5)"), (error) => error.code === '22P02');
+            const dispatchRow = await client.query("SELECT operation, sequence, task_id, dispatched_at FROM trial_dispatch_log WHERE permit_id='acceptance-probe'");
+            assert.equal(dispatchRow.rows.length, 1);
+            assert.equal(dispatchRow.rows[0].task_id, '2b5c1f30-9d47-4a61-8c0e-1f7a6d5b3e92');
+            assert.ok(dispatchRow.rows[0].dispatched_at instanceof Date);
+            const nullTaskRow = await client.query("SELECT task_id FROM trial_dispatch_log WHERE permit_id='acceptance-probe-null'");
+            assert.equal(nullTaskRow.rows.length, 1);
+            assert.equal(nullTaskRow.rows[0].task_id, null);
+            record('Worker独立角色仅能为试跑派发日志追加记录；不能读回、改写或删除，序号与操作类型受约束', 'passed');
             record('Worker独立角色仅有执行所需列权限；不能创建任务、改路由/调用身份或追加/篡改审计', 'passed');
         } finally {
+            await client.query("DELETE FROM trial_dispatch_log WHERE permit_id LIKE 'acceptance-probe%'").catch(() => {});
             await client.query(`DROP OWNED BY ${quote(role)}`).catch(() => {});
             await client.query(`DROP ROLE ${quote(role)}`).catch(() => {});
         }
     });
 }
 
-async function checkCleanupRolePrivileges({ adminUrl, database, record }) {
+async function checkCleanupRolePrivileges({ adminUrl, database, migrationRole, record }) {
     const url = new URL(adminUrl);
     url.pathname = `/${database}`;
     const role = `pt_cleanup_probe_${crypto.randomBytes(3).toString('hex')}`;
@@ -1014,13 +1284,18 @@ async function checkCleanupRolePrivileges({ adminUrl, database, record }) {
         await client.query(`CREATE ROLE ${quote(role)} NOLOGIN`);
         try {
             await client.query(`GRANT USAGE ON SCHEMA public TO ${quote(role)}`);
-            await require('../lib/server/db/runtimePermissions').grantCleanupRuntimePermissions(client, role);
+            await require('../lib/server/db/runtimePermissions').grantCleanupRuntimePermissions(client, role, {
+                ownerRole: adminModelsOwnerRole(database),
+                migrationRole,
+            });
             const columns = await client.query(`SELECT table_name,column_name,privilege_type
                 FROM information_schema.column_privileges WHERE grantee=$1 ORDER BY table_name,column_name,privilege_type`, [role]);
             const actual = columns.rows.map((row) => `${row.table_name}.${row.column_name}:${row.privilege_type}`).sort(compareText);
             const expected = [
-                ...['id', 'owner_id', 'status', 'storage_key', 'thumbnail_storage_key', 'deleted_at', 'purged_at', 'purge_attempts', 'created_at', 'abandoned_at'].map((column) => `assets.${column}:SELECT`),
+                ...['id', 'owner_id', 'status', 'storage_key', 'thumbnail_storage_key', 'deleted_at', 'purged_at', 'purge_attempts', 'created_at', 'abandoned_at', 'expires_at'].map((column) => `assets.${column}:SELECT`),
                 ...['purged_at', 'purge_attempts', 'last_purge_error', 'updated_at', 'abandoned_at'].map((column) => `assets.${column}:UPDATE`),
+                // 0043：认领查询用这两列判断「还有没有活跃引用」。给不出第三列，cleanup 既读不到任务内容也读不到引用角色。
+                ...['asset_id', 'released_at'].map((column) => `task_input_assets.${column}:SELECT`),
             ].sort(compareText);
             assert.deepEqual(actual, expected, `cleanup 列级权限不符 ${JSON.stringify(privilegeDelta(actual, expected))}`);
             const tableRights = await client.query(`SELECT
@@ -1034,6 +1309,10 @@ async function checkCleanupRolePrivileges({ adminUrl, database, record }) {
                 asset_select: false, asset_insert: false, asset_update: false, asset_delete: false,
                 user_select: false, task_select: false,
             });
+            const expiryRights = await client.query(`SELECT
+                has_function_privilege($1,'public.expire_ready_assets(integer)','EXECUTE') AS function_execute,
+                has_function_privilege('public','public.expire_ready_assets(integer)','EXECUTE') AS public_execute`, [role]);
+            assert.deepEqual(expiryRights.rows[0], { function_execute: true, public_execute: false });
             await client.query(`SET ROLE ${quote(role)}`);
             try {
                 for (const sql of [
@@ -1043,12 +1322,17 @@ async function checkCleanupRolePrivileges({ adminUrl, database, record }) {
                     "UPDATE assets SET status='ready'",
                     "UPDATE assets SET storage_key='users/x/assets/y'",
                     'DELETE FROM assets',
+                    // 0043：只允许判断「有没有活跃引用」，不允许读任务/所有者，也不允许释放引用。
+                    'SELECT task_id FROM task_input_assets LIMIT 1',
+                    'SELECT owner_id FROM task_input_assets LIMIT 1',
+                    'UPDATE task_input_assets SET released_at=now()',
                 ]) {
                     await assert.rejects(client.query(sql), (error) => error.code === '42501', `cleanup 不应能执行：${sql}`);
                 }
                 // 正例：只读定位键与生命周期时间、只写清理进度列必须可用，否则清理进程无法工作。
                 const readable = await client.query('SELECT id,storage_key,thumbnail_storage_key,purge_attempts,created_at,abandoned_at FROM assets LIMIT 1');
                 assert.ok(Array.isArray(readable.rows));
+                await client.query('SELECT asset_id,released_at FROM task_input_assets LIMIT 1');
                 await client.query('UPDATE assets SET purge_attempts=purge_attempts WHERE false');
                 await client.query('UPDATE assets SET abandoned_at=abandoned_at WHERE false');
             } finally {
@@ -1106,8 +1390,11 @@ async function checkWebRolePrivileges({ adminUrl, database, record }) {
             }
             assert.equal(workerWriteCode, '42501');
             record('Web运行角色仅获任务取消列级写权限，无法写租约或结果', 'passed');
-            // Web 只能读逻辑目录安全投影，读不到 Provider 上游配置。该结论只能在独立 Web 角色上验证：
-            // 验收库的合并 Web+Worker 角色按设计能读 base_url/upstream_model_name。
+            // Web 提交时要解析目录并写路由快照，因此能读**绑定元数据**（含 adapterType 与 upstream_model_name）——
+            // 这是 #120 刻意的边界变更，理由见 `PHASE9_DB_CATALOG_ROUTING_DESIGN.md` §5.2 / D2。
+            // 边界仍在：`base_url`、`credential_ref`、`parameter_mapping` 一律读不到，且这三张表仍是**列级**授权
+            // （`has_table_privilege` 全 false）。该结论只能在独立 Web 角色上验证：
+            // 验收库的合并 Web+Worker 角色按设计能读更多列。
             const catalogPrivileges = await client.query(
                 `SELECT has_table_privilege($1,'public.logical_models','SELECT') AS logical_models_select,
                         has_table_privilege($1,'public.model_catalog_public','SELECT') AS model_catalog_public_select,
@@ -1133,30 +1420,38 @@ async function checkWebRolePrivileges({ adminUrl, database, record }) {
                 supported_operations_select: true,
                 base_url_select: false,
                 credential_ref_select: false,
-                upstream_name_select: false,
+                upstream_name_select: true,
                 parameter_mapping_select: false,
-                binding_provider_model_select: false,
+                binding_provider_model_select: true,
             }, `Web角色目录投影权限不符 ${JSON.stringify(catalogPrivileges.rows[0])}`);
-            const auditId = crypto.randomUUID();
-            const auditRequestId = `web-audit-${crypto.randomBytes(8).toString('hex')}`;
             await client.query(`SET ROLE ${quote(role)}`);
             try {
-                const auditPrivilege = await client.query(
-                    `SELECT has_table_privilege(current_user,'public.provider_config_audit_events','INSERT') AS insert_allowed,
-                            has_table_privilege(current_user,'public.provider_config_audit_events','UPDATE') AS update_allowed,
-                            has_table_privilege(current_user,'public.provider_config_audit_events','DELETE') AS delete_allowed`);
-                assert.deepEqual(auditPrivilege.rows[0], { insert_allowed: true, update_allowed: false, delete_allowed: false });
-                await client.query(`INSERT INTO provider_config_audit_events(id,resource_type,resource_id,action,request_id,outcome)
-                    VALUES ($1,'provider_instance',$2,'create',$3,'succeeded')`, [auditId, crypto.randomUUID(), auditRequestId]);
+                const writePrivileges = await client.query(
+                    `SELECT has_table_privilege(current_user,'public.logical_models','UPDATE') AS logical_update,
+                            has_column_privilege(current_user,'public.logical_models','enabled','UPDATE') AS logical_enabled_update,
+                            has_function_privilege(current_user,'public.admin_model_toggle(uuid,uuid,boolean,integer,text,text,text,text)','EXECUTE') AS model_toggle_execute,
+                            has_table_privilege(current_user,'public.provider_config_audit_events','INSERT') AS audit_insert,
+                            has_table_privilege(current_user,'public.provider_config_audit_events','UPDATE') AS audit_update,
+                            has_table_privilege(current_user,'public.provider_config_audit_events','DELETE') AS audit_delete`);
+                assert.deepEqual(writePrivileges.rows[0], {
+                    logical_update: false,
+                    logical_enabled_update: false,
+                    model_toggle_execute: false,
+                    audit_insert: false,
+                    audit_update: false,
+                    audit_delete: false,
+                });
+                await assert.rejects(client.query("UPDATE public.logical_models SET enabled=false WHERE id='00000000-0000-4000-8000-000000000010'"), (error) => error.code === '42501');
+                await assert.rejects(client.query(
+                    "SELECT public.admin_model_toggle('00000000-0000-4000-8000-000000000010','00000000-0000-4000-8000-000000000011',false,1,'acceptance probe','web-toggle-denied','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','web-toggle-denied')",
+                ), (error) => error.code === '42501');
+                await assert.rejects(client.query("INSERT INTO provider_config_audit_events(resource_type,resource_id,action,outcome) VALUES('provider_instance','00000000-0000-4000-8000-000000000012','create','succeeded')"), (error) => error.code === '42501');
                 await assert.rejects(client.query("UPDATE provider_config_audit_events SET action='update'"), (error) => error.code === '42501');
                 await assert.rejects(client.query('DELETE FROM provider_config_audit_events'), (error) => error.code === '42501');
             } finally {
                 await client.query('RESET ROLE');
             }
-            const persistedAudit = await client.query('SELECT id,action FROM provider_config_audit_events WHERE request_id=$1', [auditRequestId]);
-            assert.deepEqual(persistedAudit.rows, [{ id: auditId, action: 'create' }]);
-            await client.query('DELETE FROM provider_config_audit_events WHERE id=$1', [auditId]);
-            record('Web可追加审计但真实UPDATE/DELETE遭42501拒绝', 'passed');
+            record('Web不能直接启停模型、调用固定写函数或写入审计；真实写入均遭42501拒绝', 'passed');
 
             const providerId = crypto.randomUUID();
             const verifiedProviderModelId = crypto.randomUUID();
@@ -1229,7 +1524,14 @@ async function checkWebRolePrivileges({ adminUrl, database, record }) {
 async function main() {
     // 只使用调用方显式提供的环境；验收入口不得隐式读取 .env。
     const suffix = `${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
-    const names = { database: `pt_acceptance_${suffix}`, migrationRole: `pt_migrate_${suffix}`, runtimeRole: `pt_runtime_${suffix}`, workerRole: `pt_worker_${suffix}`, cleanupRole: `pt_cleanup_${suffix}`, bootstrapRole: `pt_bootstrap_${suffix}`, ledgerOwnerRole: ledgerOwnerRole(`pt_acceptance_${suffix}`), adminModelsOwnerRole: adminModelsOwnerRole(`pt_acceptance_${suffix}`) };
+    const database = `pt_acceptance_${suffix}`;
+    const names = {
+        database, migrationRole: `pt_migrate_${suffix}`, runtimeRole: `pt_runtime_${suffix}`,
+        workerRole: `pt_worker_${suffix}`, cleanupRole: `pt_cleanup_${suffix}`, bootstrapRole: `pt_bootstrap_${suffix}`,
+        ledgerOwnerRole: ledgerOwnerRole(database), adminModelsOwnerRole: adminModelsOwnerRole(database),
+        adminProvidersOwnerRole: adminProvidersOwnerRole(database), adminPricingOwnerRole: adminPricingOwnerRole(database),
+        adminTaskActionsOwnerRole: adminTaskActionsOwnerRole(database), workflowOwnerRole: workflowOwnerRole(database),
+    };
     const log = path.join(root, '.workbuddy', `database-acceptance-${suffix}.json`);
     assert.ok(fs.statSync(path.dirname(log)).isDirectory());
     const report = { startedAt: new Date().toISOString(), endpoint: 'loopback:5433', proposed: names, created: [], checks: [], status: 'running' };
@@ -1238,6 +1540,15 @@ async function main() {
         fs.writeFileSync(log, `${JSON.stringify(report, null, 2)}\n`);
     };
     try {
+        const onlyFixtures = (process.env.ACCEPT_FIXTURES || '').split(',').map((item) => item.trim()).filter(Boolean);
+        const skipPostgresWorkers = process.env.ACCEPT_SKIP_POSTGRES_WORKERS === '1';
+        const workflow = require('../tests/fixtures/workflow-persistence-postgres.cjs');
+        const readiness = require('../tests/fixtures/workflow-readiness-postgres.cjs');
+        const transactionsSelected = onlyFixtures.includes(workflow.READINESS_TRANSACTIONS_FIXTURE);
+        const databaseOnlyFixtures = [readiness.FIXTURE_NAME, workflow.READINESS_TRANSACTIONS_FIXTURE];
+        assert.ok(!skipPostgresWorkers || (onlyFixtures.length === 1 && databaseOnlyFixtures.includes(onlyFixtures[0])),
+            '跳过 PostgreSQL Worker 子进程仅适用于单独运行 readiness SQL 或事务专项');
+        assert.ok(!transactionsSelected || skipPostgresWorkers, 'readiness 事务专项必须显式跳过 PostgreSQL Worker 子进程');
         if (!process.env.LOCAL_DATABASE_ADMIN_URL) {
             report.status = 'blocked';
             record('新建隔离数据库与角色', 'blocked', { reason: '未提供 LOCAL_DATABASE_ADMIN_URL；未连接 DATABASE_URL 或 TEST_DATABASE_URL，未尝试猜测管理员密码，未变更现有库或角色。' });
@@ -1278,6 +1589,18 @@ async function main() {
             await prepareAdminModelsOwner(client, names.database);
             report.created.push({ role: names.adminModelsOwnerRole });
             record('新建无登录模型投影owner（尚无成员关系）', 'passed');
+            await prepareAdminProvidersOwner(client, names.database);
+            report.created.push({ role: names.adminProvidersOwnerRole });
+            record('新建无登录 Provider 实例投影 owner（尚无成员关系）', 'passed');
+            await prepareAdminPricingOwner(client, names.database);
+            report.created.push({ role: names.adminPricingOwnerRole });
+            record('新建无登录定价版本投影 owner（尚无成员关系）', 'passed');
+            await prepareAdminTaskActionsOwner(client, names.database);
+            report.created.push({ role: names.adminTaskActionsOwnerRole });
+            record('新建无登录任务核查函数 owner（尚无成员关系）', 'passed');
+            await prepareWorkflowOwner(client, names.database);
+            report.created.push({ role: names.workflowOwnerRole });
+            record('新建无登录 workflow owner（尚无成员关系）', 'passed');
             await client.query(`CREATE DATABASE ${quote(names.database)} OWNER ${quote(names.migrationRole)} TEMPLATE template0`);
             report.created.push({ database: names.database });
             await client.query(`REVOKE ALL ON DATABASE ${quote(names.database)} FROM PUBLIC`);
@@ -1291,11 +1614,18 @@ async function main() {
         record('迁移完成后撤回账本owner临时成员关系，运行身份零新增账务授权', 'passed');
         await checkWebRolePrivileges({ adminUrl, database: names.database, record });
         await checkWorkerRolePrivileges({ adminUrl, database: names.database, record });
-        await checkCleanupRolePrivileges({ adminUrl, database: names.database, record });
+        await checkCleanupRolePrivileges({ adminUrl, database: names.database, migrationRole: names.migrationRole, record });
         // 各 fixture 单项失败后继续执行，让一次运行暴露全部剩余问题，避免"修一处、下一处再失败"的反复重跑。
         // 隔离验收库本身是一次性资源，继续执行不会污染任何既有数据库；最终状态仍为 failed。
         const fixtureFailures = [];
-        const runFixture = async (name, run) => {
+        // 隔离库建好后，可以用 ACCEPT_FIXTURES=a,b 只跑关心的子项（排查单点时避免等全套）。
+        // 不在名单里的子项跳过而不记 failed：跳过的检查没有产生任何证据，不能被当成通过。
+        const skippedFixtures = [];
+        const runFixture = async (name, run, { optIn = false } = {}) => {
+            if ((optIn || onlyFixtures.length > 0) && !onlyFixtures.includes(name)) {
+                skippedFixtures.push(name);
+                return;
+            }
             try {
                 await run();
             } catch (error) {
@@ -1320,9 +1650,60 @@ async function main() {
             await runFixture('assets-session-http-postgres', () => withClient(isolatedAdmin.href, (admin) => require('../tests/fixtures/assets-session-http-postgres.cjs').checkAssetsSessions(admin, registrationPool, names, record)));
             await runFixture('account-credits-postgres', () => require('../tests/fixtures/account-credits-postgres.cjs').checkAccountCredits(isolatedAdmin.href, runtimeUrl, record));
             await runFixture('admin-models-projection-postgres', () => withClient(isolatedAdmin.href, admin => require('../tests/fixtures/admin-models-projection-postgres.cjs').checkAdminModelsProjection(admin, runtimeUrl, names, record)));
+            await runFixture('admin-model-toggle-postgres', () => withClient(isolatedAdmin.href, admin => withClient(migrationUrl, migration => require('../tests/fixtures/admin-model-toggle-postgres.cjs').checkAdminModelToggle(admin, migration, runtimeUrl, names, record))));
+            await runFixture('admin-model-toggle-http-postgres', () => withClient(isolatedAdmin.href, admin => withClient(migrationUrl, migration => require('../tests/fixtures/admin-model-toggle-http-postgres.cjs').checkAdminModelToggleHttp(admin, migration, runtimeUrl, names, record))));
+            await runFixture('admin-billing-http-postgres', () => withClient(isolatedAdmin.href, admin => withClient(migrationUrl, migration => require('../tests/fixtures/admin-billing-http-postgres.cjs').checkAdminBillingHttp(admin, migration, runtimeUrl, names, record))));
+            await runFixture('admin-tasks-http-postgres', () => withClient(isolatedAdmin.href, admin => withClient(migrationUrl, migration => require('../tests/fixtures/admin-tasks-http-postgres.cjs').checkAdminTasksHttp(admin, migration, runtimeUrl, names, record))));
+            await runFixture('admin-audit-http-postgres', () => withClient(isolatedAdmin.href, admin => withClient(migrationUrl, migration => require('../tests/fixtures/admin-audit-http-postgres.cjs').checkAdminAuditHttp(admin, migration, runtimeUrl, names, record))));
+            await runFixture('admin-provider-calls-http-postgres', () => withClient(isolatedAdmin.href, admin => withClient(migrationUrl, migration => require('../tests/fixtures/admin-provider-calls-http-postgres.cjs').checkAdminProviderCallsHttp(admin, migration, runtimeUrl, names, record))));
+            await runFixture('admin-settings-http-postgres', () => withClient(isolatedAdmin.href, admin => withClient(migrationUrl, migration => require('../tests/fixtures/admin-settings-http-postgres.cjs').checkAdminSettingsHttp(admin, migration, runtimeUrl, names, record))));
+            await runFixture('admin-task-review-postgres', () => withClient(isolatedAdmin.href, admin => withClient(migrationUrl, migration => require('../tests/fixtures/admin-task-review-postgres.cjs').checkAdminTaskReview(admin, migration, runtimeUrl, names, record))));
+            await runFixture('image-price-head-postgres', () => withClient(isolatedAdmin.href, admin =>
+                withClient(runtimeUrl, runtime => withClient(workerUrl, worker => withClient(cleanupUrl, cleanup =>
+                    withClient(migrationUrl, migration => require('../tests/fixtures/image-price-head-postgres.cjs')
+                        .checkImagePriceHead(admin, runtime, worker, cleanup, migration, record)))))));
+            await runFixture('image-price-next-postgres', () => withClient(isolatedAdmin.href, admin =>
+                withClient(runtimeUrl, runtime => require('../tests/fixtures/image-price-next-postgres.cjs')
+                    .checkImagePriceNext(admin, runtime, runtimeUrl, record))), { optIn: true });
+            await runFixture('image-failed-release-next-postgres', () => withClient(isolatedAdmin.href, admin =>
+                withClient(runtimeUrl, runtime => require('../tests/fixtures/image-price-next-postgres.cjs')
+                    .checkImagePriceNext(admin, runtime, runtimeUrl, record, {
+                        failedRelease: { adminUrl: isolatedAdmin.href, workerPool, browser: process.env.ACCEPT_FAILED_RELEASE_BROWSER === '1' },
+                    }))), { optIn: true });
+            await runFixture('image-success-session-next-postgres', () => withClient(isolatedAdmin.href, admin =>
+                withClient(runtimeUrl, runtime => require('../tests/fixtures/image-price-next-postgres.cjs')
+                    .checkImagePriceNext(admin, runtime, runtimeUrl, record, {
+                        successSession: {
+                            adminUrl: isolatedAdmin.href, workerPool,
+                            browser: process.env.ACCEPT_IMAGE_SUCCESS_SESSION_BROWSER === '1',
+                            storageRoot: path.join(root, '.workbuddy', 'acceptance-assets', names.database),
+                        },
+                    }))), { optIn: true });
+            await runFixture('private-asset-content-next-postgres', () => withClient(isolatedAdmin.href, admin =>
+                withClient(runtimeUrl, runtime => require('../tests/fixtures/image-price-next-postgres.cjs')
+                    .checkImagePriceNext(admin, runtime, runtimeUrl, record, {
+                        privateAssetContent: { storageRoot: path.join(root, '.workbuddy', 'acceptance-assets', names.database) },
+                    }))), { optIn: true });
+            await runFixture('production-session-browser', () => withClient(isolatedAdmin.href, admin =>
+                withClient(runtimeUrl, runtime => require('../tests/fixtures/image-price-next-postgres.cjs')
+                    .checkImagePriceNext(admin, runtime, runtimeUrl, record, { browser: 'production',
+                        productionDist: process.env.ACCEPT_PRODUCTION_DIST }))), { optIn: true });
+            await runFixture('image-price-studio-browser', () => withClient(isolatedAdmin.href, admin =>
+                withClient(runtimeUrl, runtime => require('../tests/fixtures/image-price-next-postgres.cjs')
+                    .checkImagePriceNext(admin, runtime, runtimeUrl, record, { browser: true }))), { optIn: true });
+            await runFixture('image-price-studio-dual-browser', () => withClient(isolatedAdmin.href, admin =>
+                withClient(runtimeUrl, runtime => require('../tests/fixtures/image-price-next-postgres.cjs')
+                    .checkImagePriceNext(admin, runtime, runtimeUrl, record, { browser: 'dual' }))), { optIn: true });
+            await runFixture('image-price-studio-submit-browser', () => withClient(isolatedAdmin.href, admin =>
+                withClient(runtimeUrl, runtime => require('../tests/fixtures/image-price-next-postgres.cjs')
+                    .checkImagePriceNext(admin, runtime, runtimeUrl, record, { browser: 'submit' }))), { optIn: true });
             await runFixture('pricing-publish-cli-postgres', () => withClient(isolatedAdmin.href, (admin) => require('../tests/fixtures/pricing-publish-cli-postgres.cjs').checkPricingPublishCli(admin, isolatedAdmin.href, { runtimeUrl, workerUrl, cleanupUrl }, record)));
             await runFixture('credit-grant-postgres', () => withClient(isolatedAdmin.href, (admin) => require('../tests/fixtures/credit-grant-postgres.cjs').checkCreditGrant(admin, isolatedAdmin.href, { runtimeUrl, workerUrl, cleanupUrl }, record)));
             await runFixture('charged-submission-postgres', () => withClient(isolatedAdmin.href, (admin) => require('../tests/fixtures/charged-submission-postgres.cjs').checkChargedSubmission(admin, isolatedAdmin.href, { runtimeUrl, workerUrl, cleanupUrl, runtimeRole: names.runtimeRole }, record)));
+            // #124 S4：收费 + **数据库目录**的「接线等价」验收（真实 HTTP + 真实目录 + 真实收费事务）。
+            // 必须排在 charged-submission 之后：两者都追加同一条收费授权并在收尾各自撤回，
+            // 顺序固定才不会让「谁先撤权」变成隐式依赖。
+            await runFixture('charged-catalog-api-postgres', () => withClient(isolatedAdmin.href, (admin) => require('../tests/fixtures/charged-catalog-api-postgres.cjs').checkChargedCatalogApi(admin, isolatedAdmin.href, { runtimeUrl, runtimeRole: names.runtimeRole }, record)));
             await runFixture('admin-bootstrap-postgres', async () => {
                 const bootstrapFixture = require('../tests/fixtures/admin-bootstrap-postgres.cjs');
                 const owner = new Client({ connectionString: migrationUrl, connectionTimeoutMillis: 3000 });
@@ -1348,18 +1729,46 @@ async function main() {
             await runFixture('local-mock-route-postgres', () => withClient(migrationUrl, (owner) => require('../tests/fixtures/local-mock-route-postgres.cjs').checkLocalMockRoute(workerPool, record, { webPool: registrationPool, owner, ...names, objectStore: new MemoryObjectStore(), workerUrl, storageParent: path.dirname(log) })));
             await runFixture('task-cancel-postgres', () => withClient(migrationUrl, (owner) => require('../tests/fixtures/task-cancel-postgres.cjs').checkTaskCancellation(registrationPool, record, { workerPool, owner })));
             await runFixture('authorization-postgres', () => withClient(migrationUrl, (owner) => require('../tests/fixtures/authorization-postgres.cjs').checkAuthorization(registrationPool, owner, record)));
+            // 0043：必须排在 asset-purge 之前——本用例自造的两条已删除行是整库最早的候选，
+            // 排在后面会被其它 fixture 新增的删除行挤占批次。
+            await runFixture('task-input-assets-postgres', () => withClient(migrationUrl, (owner) => require('../tests/fixtures/task-input-assets-postgres.cjs').checkTaskInputAssets({ runtimePool: registrationPool, workerPool, cleanupPool, owner, record })));
+            await runFixture('asset-expiry-postgres', () => withClient(migrationUrl, (owner) => require('../tests/fixtures/asset-purge-postgres.cjs').checkAssetExpiry(cleanupPool, record, { owner })));
             await runFixture('asset-purge-postgres', () => withClient(migrationUrl, (owner) => require('../tests/fixtures/asset-purge-postgres.cjs').checkAssetPurge(cleanupPool, record, { owner })));
+            // #111：历史保留占位必须走真实库——`asset_available` 与「过期后仍保留」都是 SQL 判据，
+            // 且依赖真实 `expire_ready_assets()` 产生的 expires_at <= deleted_at 时序。
+            // 用 runtime 池执行查询而非 owner：顺带证明 Web 角色读得到 expires_at/deleted_at。
+            await runFixture('studio-history-postgres', () => withClient(migrationUrl, (owner) => require('../tests/fixtures/studio-history-postgres.cjs').checkStudioHistoryVisibility({ runtimePool: registrationPool, cleanupPool, owner, record })));
+            // Last fixture: it disables the isolated V1 seed to prove old-key replay survives the transition.
+            await runFixture(workflow.FIXTURE_NAME, () => withClient(isolatedAdmin.href, admin =>
+                withClient(migrationUrl, migration => workflow.checkWorkflowPersistence({
+                    admin, webPool: registrationPool, workerPool, cleanupPool, migration, names, record,
+                }))));
+            await runFixture(readiness.FIXTURE_NAME, () => withClient(isolatedAdmin.href, admin =>
+                readiness.checkWorkflowReadiness({
+                    admin, runtimePool: registrationPool, workerPool, cleanupPool, names, record,
+                })), { optIn: true });
+            await runFixture(workflow.READINESS_TRANSACTIONS_FIXTURE, () => withClient(isolatedAdmin.href, admin =>
+                workflow.checkWorkflowReadinessTransactions({
+                    admin, webPool: registrationPool, workerPool, cleanupPool, names, record,
+                })), { optIn: true });
         } finally {
             await bootstrapPool.end();
             await registrationPool.end();
             await workerPool.end();
             await cleanupPool.end();
         }
+        if (skippedFixtures.length > 0) {
+            record('按 ACCEPT_FIXTURES 跳过的子项', 'skipped', { count: skippedFixtures.length, fixtures: skippedFixtures });
+        }
         if (fixtureFailures.length) {
             record('Fixture子项失败汇总', 'failed', { count: fixtureFailures.length, fixtures: fixtureFailures.map((item) => item.name) });
             throw new Error(`Fixture 子项未通过：${fixtureFailures.map((item) => item.name).join('、')}`);
         }
-        await checkPostgresWorkers({ runtimeUrl, workerUrl, migrationUrl, record });
+        if (skipPostgresWorkers) {
+            record('PostgreSQL Worker 子进程验收', 'skipped', { reason: '显式设置 ACCEPT_SKIP_POSTGRES_WORKERS=1；本轮只验证所选数据库 readiness 专项，不启动验收 Worker 子进程。' });
+        } else {
+            await checkPostgresWorkers({ runtimeUrl, workerUrl, migrationUrl, record });
+        }
         await withClient(adminUrl, async (client) => {
             const result = await client.query('SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname=$1', [names.database]);
             assert.equal(result.rows[0].count, 0);
@@ -1391,6 +1800,7 @@ module.exports = {
     checkPricingPublishCli: require('../tests/fixtures/pricing-publish-cli-postgres.cjs').checkPricingPublishCli,
     checkCreditGrant: require('../tests/fixtures/credit-grant-postgres.cjs').checkCreditGrant,
     checkChargedSubmission: require('../tests/fixtures/charged-submission-postgres.cjs').checkChargedSubmission,
+    expectedIndexColumns,
     localAdminUrl,
     localUrl,
 };

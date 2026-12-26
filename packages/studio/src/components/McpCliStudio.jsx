@@ -57,7 +57,7 @@ const EXAMPLES = [
 function CodeBlock({ children, className = '' }) {
   return (
     <pre
-      className={`text-[11.5px] font-mono text-[#22d3ee] bg-black/50 border border-white/5 rounded-md px-3 py-2 overflow-x-auto whitespace-pre ${className}`}
+      className={`text-[11.5px] font-mono text-primary bg-black/50 border border-line rounded-md px-3 py-2 overflow-x-auto whitespace-pre ${className}`}
     >
       {children}
     </pre>
@@ -68,34 +68,34 @@ export default function McpCliStudio({ locale = 'en' }) {
   const copy = resolveCopy(en, zh, locale);
 
   return (
-    <div className="w-full h-full overflow-y-auto bg-[#050505] text-white">
+    <div className="w-full h-full overflow-y-auto bg-app-bg text-ink-1">
       <div className="max-w-5xl mx-auto px-6 py-12 flex flex-col gap-12">
 
         {/* Hero */}
         <section className="flex flex-col items-center text-center gap-4">
-          <div className="px-3 py-1 rounded-full border border-white/10 bg-white/5 text-[11px] font-bold uppercase tracking-widest text-white/60">
+          <div className="px-3 py-1 rounded-full border border-line bg-white/5 text-[11px] font-bold uppercase tracking-widest text-ink-3">
             {copy.hero.badge}
           </div>
           <h1 className="text-4xl md:text-5xl font-bold tracking-tight">{copy.hero.title}</h1>
-          <p className="text-white/60 text-base md:text-lg max-w-2xl">
+          <p className="text-ink-3 text-base md:text-lg max-w-2xl">
             {copy.hero.description}
           </p>
         </section>
 
         {/* Quick start */}
-        <section className="rounded-2xl border border-white/5 bg-white/[0.02] p-6 md:p-8 flex flex-col gap-4">
+        <section className="rounded-2xl border border-line bg-white/[0.02] p-6 md:p-8 flex flex-col gap-4">
           <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-widest text-white/50">{copy.quickStart.sectionLabel}</span>
+            <span className="text-[11px] font-bold uppercase tracking-widest text-ink-3">{copy.quickStart.sectionLabel}</span>
             <div className="flex-1 h-px bg-white/5" />
           </div>
           <div className="grid md:grid-cols-3 gap-4">
             {QUICK_STEPS.map((step) => (
               <div
                 key={step.num}
-                className="rounded-xl border border-white/5 bg-white/[0.02] p-4 flex flex-col gap-2"
+                className="rounded-xl border border-line bg-white/[0.02] p-4 flex flex-col gap-2"
               >
                 <div className="flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-full bg-white text-black text-xs font-bold flex items-center justify-center">
+                  <span className="w-6 h-6 rounded-full bg-white text-cyan-ink text-xs font-bold flex items-center justify-center">
                     {step.num}
                   </span>
                   <span className="text-sm font-bold">{copy.quickStart.steps[step.id]}</span>
@@ -116,18 +116,18 @@ export default function McpCliStudio({ locale = 'en' }) {
                 href={f.href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="rounded-2xl border border-white/5 bg-white/[0.02] p-6 flex flex-col gap-3 hover:bg-white/[0.04] hover:border-white/10 transition-colors group"
+                className="rounded-2xl border border-line bg-white/[0.02] p-6 flex flex-col gap-3 hover:bg-white/[0.04] hover:border-line transition-colors group"
               >
                 <div className="flex items-center justify-between">
-                  <div className="w-10 h-10 rounded-xl bg-white/5 flex items-center justify-center text-white">
+                  <div className="w-10 h-10 rounded-xl bg-white/5 flex items-center justify-center text-ink-1">
                     <Icon className="text-lg" />
                   </div>
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-white/50">{f.tag}</span>
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-ink-3">{f.tag}</span>
                 </div>
                 <h3 className="text-lg font-bold">{f.title}</h3>
-                <p className="text-[13px] text-white/60 leading-relaxed">{copy.features[f.id].description}</p>
+                <p className="text-[13px] text-ink-3 leading-relaxed">{copy.features[f.id].description}</p>
                 <CodeBlock>{f.code}</CodeBlock>
-                <div className="mt-auto flex items-center gap-1.5 text-[12px] font-bold text-white/50 group-hover:text-white transition-colors">
+                <div className="mt-auto flex items-center gap-1.5 text-[12px] font-bold text-ink-3 group-hover:text-ink-1 transition-colors">
                   <FaGithub className="text-sm" />
                   <span>{copy.viewOnGithub}</span>
                   <FaExternalLinkAlt className="text-[10px]" />
@@ -140,23 +140,23 @@ export default function McpCliStudio({ locale = 'en' }) {
         {/* Examples */}
         <section className="flex flex-col gap-4">
           <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-widest text-white/50">{copy.examples.sectionLabel}</span>
+            <span className="text-[11px] font-bold uppercase tracking-widest text-ink-3">{copy.examples.sectionLabel}</span>
             <div className="flex-1 h-px bg-white/5" />
           </div>
           <div className="grid md:grid-cols-2 gap-4">
             {EXAMPLES.map((ex) => (
               <div
                 key={ex.id}
-                className="rounded-xl border border-white/5 bg-white/[0.02] p-4 flex flex-col gap-2"
+                className="rounded-xl border border-line bg-white/[0.02] p-4 flex flex-col gap-2"
               >
-                <span className="text-[12px] font-bold text-white/80">{copy.examples[ex.id]}</span>
+                <span className="text-[12px] font-bold text-ink-2">{copy.examples[ex.id]}</span>
                 <CodeBlock>{ex.code}</CodeBlock>
               </div>
             ))}
           </div>
         </section>
 
-        <p className="text-center text-xs text-white/40 pb-4">
+        <p className="text-center text-xs text-ink-3 pb-4">
           {copy.footer}
         </p>
       </div>

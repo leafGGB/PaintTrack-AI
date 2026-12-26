@@ -8,7 +8,7 @@ function getSafeNextPath() {
     if (!requested || !requested.startsWith('/') || requested.startsWith('//') || requested.includes('\\')) return '/studio';
     try {
         const target = new URL(requested, window.location.origin);
-        if (target.origin !== window.location.origin || ['/login', '/register', '/reset-password', '/account', '/zh/account'].includes(target.pathname)) return '/studio';
+        if (target.origin !== window.location.origin || ['/login', '/register', '/reset-password', '/account', '/zh/account', '/en/account'].includes(target.pathname)) return '/studio';
         return `${target.pathname}${target.search}${target.hash}`;
     } catch {
         return '/studio';
@@ -18,7 +18,7 @@ function getSafeNextPath() {
 function getPostLoginPath(user) {
     const nextPath = getSafeNextPath();
     if (user?.role !== 'admin' || user.authLevel === 'mfa') return nextPath;
-    const accountPath = window.location.pathname.startsWith('/zh/') ? '/zh/account' : '/account';
+    const accountPath = nextPath === '/en' || nextPath.startsWith('/en/') ? '/en/account' : '/account';
     return `${accountPath}?next=${encodeURIComponent(nextPath)}`;
 }
 

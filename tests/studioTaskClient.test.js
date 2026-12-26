@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVideoTask, createImageTask, getImageTaskCatalog, getVideoTaskCatalog, getImageTaskModel, getStudioHistory, waitForImageTask, waitForVideoTask, isTaskResultImage, deleteAsset, assetIdFromResultUrl } from '../packages/studio/src/taskClient.js';
+import { createVideoTask, createImageTask, cancelTask, getImagePriceEstimate, formatImageCredits, getImageTaskCatalog, getVideoTaskCatalog, getImageTaskModel, getStudioHistory, waitForImageTask, waitForVideoTask, VIDEO_POLL_TIMEOUT_MS, DEFAULT_QUEUED_STALL_MS, isTaskResultImage, deleteAsset, assetIdFromResultUrl } from '../packages/studio/src/taskClient.js';
 
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -11,8 +11,9 @@ const require = createRequire(import.meta.url);
 const { transformSync } = require('esbuild');
 
 // 执行真实组件及模型辅助模块；只替换 React 调度、浏览器边界和网络。
-function studioHarness(name, { draft = {}, catalog = null, props = {} } = {}) {
+function studioHarness(name, { draft = {}, catalog = null, props = {}, runPriceTimers = false, acceptedCreditTenths, submitImage, pollImage, cancelImage } = {}) {
     const slots = [];
+    const estimates = [];
     const requests = [];
     const submissions = [];
     const alerts = [];
@@ -43,15 +44,21 @@ function studioHarness(name, { draft = {}, catalog = null, props = {} } = {}) {
             if (!sameDeps(slots[slot]?.deps, deps)) slots[slot] = { ...slots[slot], effect, deps, pending: true };
         },
     };
+    const documentStub = { activeElement: null };
     const prompt = new Proxy({}, { get: (_, key) => key.endsWith('ClassName') ? () => '' : key });
     const catalogRequest = (options) => new Promise((resolve, reject) => requests.push({ options, resolve, reject }));
-    const submit = async (input) => { submissions.push(input); return { id: taskId }; };
+    const submit = async (input) => { submissions.push(input); return { id: taskId, acceptedCreditTenths }; };
     const taskClient = {
-        getImageTaskCatalog: catalogRequest, getVideoTaskCatalog: catalogRequest,
-        createImageTask: submit, createVideoTask: submit,
-        waitForImageTask: async () => ({ id: taskId, result: { resultUrl: `/api/assets/${assetId}/content` } }),
+        getImageTaskCatalog: catalogRequest, getVideoTaskCatalog: catalogRequest, formatImageCredits,
+        getImagePriceEstimate: (options) => new Promise((resolve, reject) => estimates.push({ options, resolve, reject })),
+        createImageTask: submitImage ?? submit, createVideoTask: submit,
+        cancelTask: cancelImage ?? (async (id) => ({ task: { id, status: 'cancelled' }, cancelRequested: false })),
+        waitForImageTask: pollImage ?? (async () => ({ id: taskId, result: { resultUrl: `/api/assets/${assetId}/content` } })),
         waitForVideoTask: async () => ({ id: taskId, result: { resultUrl: `/api/assets/${assetId}/content` } }),
-        IMAGE_TASK_ASPECT_RATIOS: ['auto', '1:1', '16:9', '9:16', '4:3', '3:4'],
+        IMAGE_TASK_ASPECT_RATIOS: ['auto', '1:1', '16:9', '9:16', '4:3', '3:4', 'custom'],
+        IMAGE_TASK_PRESET_ASPECT_RATIOS: ['1:1', '16:9', '9:16', '4:3', '3:4'],
+        IMAGE_TASK_QUALITY_TIERS: ['1k', '2k', '4k'],
+        IMAGE_TASK_CUSTOM_ASPECT_RATIO: 'custom',
         assetIdFromResultUrl: () => assetId,
     };
     function load(filename) {
@@ -68,21 +75,22 @@ function studioHarness(name, { draft = {}, catalog = null, props = {} } = {}) {
             if (id.endsWith('/muapi.js')) return { generateI2V: () => assert.fail('不得调用旧 I2V'), processV2V: () => assert.fail('不得调用旧 V2V') };
             if (id.endsWith('/useStudioHistory.js')) return { __esModule: true, default: () => ({ items: [], refresh() {}, loading: false }) };
             if (id.endsWith('/PromptComposer.jsx')) return prompt;
-            if (id.endsWith('/usePromptMenu.js')) return { __esModule: true, default: () => ({}) };
             if (id.startsWith('./') && (id.endsWith('.jsx') || id.endsWith('/ConfirmDialog.jsx'))) return new Proxy({}, { get: (_, key) => key === '__esModule' ? true : key });
             const resolved = require.resolve(path.resolve(path.dirname(filename), id));
             return load(resolved);
         };
-        new Function('require', 'module', 'exports', 'localStorage', 'window', 'alert', 'setTimeout', 'clearTimeout', source)(
+        new Function('require', 'module', 'exports', 'localStorage', 'window', 'alert', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'document', source)(
             localRequire, loadedModule, loadedModule.exports, { getItem: () => JSON.stringify(draft), setItem() {} },
-            { addEventListener() {}, removeEventListener() {} }, (message) => alerts.push(message), () => 1, () => {});
+            { addEventListener() {}, removeEventListener() {}, setInterval() {}, clearInterval() {} }, (message) => alerts.push(message),
+            (callback, ms) => { if (runPriceTimers && ms === 200) callback(); return 1; }, () => {},
+            (callback) => setImmediate(callback), clearImmediate, documentStub);
         return loadedModule.exports;
     }
     const filename = new URL(`../packages/studio/src/components/${name}.jsx`, import.meta.url);
     const Component = load(fileURLToPath(filename)).default;
     const input = { accountId: 'account-a', locale: 'zh', ...props };
     const harness = {
-        requests, submissions, alerts,
+        requests, submissions, alerts, estimates, documentStub,
         render() {
             let attempts = 0;
             do {
@@ -129,21 +137,285 @@ function studioHarness(name, { draft = {}, catalog = null, props = {} } = {}) {
 const taskId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const assetId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
+test('图片菜单方向键移动焦点，Escape 关闭并回焦触发按钮', async () => {
+    const studio = studioHarness('ImageStudio');
+    const trigger = () => studio.nodes(node => node.type === 'button' && node.props['aria-expanded'] !== undefined)[1];
+    const focusable = (selected = false) => ({
+        matches: () => true,
+        getAttribute: () => String(selected),
+        focus() { studio.documentStub.activeElement = this; },
+    });
+    const button = focusable();
+    const first = focusable();
+    const second = focusable(true);
+    trigger().props.ref.current = button;
+    const press = (key, target) => ({ key, target, preventDefault() {}, stopPropagation() {} });
+    trigger().props.onKeyDown(press('ArrowDown', button));
+    studio.render();
+    assert.equal(trigger().props['aria-expanded'], true);
+    const menu = studio.nodes(node => node.type === 'PromptPopover' && node.props.onKeyDown)[0];
+    menu.props.ref.current = { querySelectorAll: () => [first, second] };
+    await studio.settle();
+    assert.equal(studio.documentStub.activeElement, first);
+    menu.props.onKeyDown(press('ArrowDown', first));
+    assert.equal(studio.documentStub.activeElement, second);
+    menu.props.onKeyDown(press('Escape', second));
+    await studio.settle();
+    assert.equal(trigger().props['aria-expanded'], false);
+    assert.equal(studio.documentStub.activeElement, button);
+});
+
 function response(body, status = 200) {
     return { ok: status >= 200 && status < 300, status, async json() { return body; } };
 }
+
+test('cancelTask 使用同源 POST 并区分已取消与取消意图', async () => {
+    const calls = [];
+    const requested = await cancelTask(taskId, { fetchImpl: async (...args) => {
+        calls.push(args);
+        return response({ task: { id: taskId, status: 'running' }, cancelRequested: true }, 202);
+    } });
+    assert.deepEqual(requested, { task: { id: taskId, status: 'running' }, cancelRequested: true });
+    assert.equal(calls[0][0], `/api/tasks/${taskId}/cancel`);
+    assert.equal(calls[0][1].method, 'POST');
+    assert.equal(calls[0][1].credentials, 'same-origin');
+    assert.equal(calls[0][1].cache, 'no-store');
+    assert.deepEqual(calls[0][1].headers, { Accept: 'application/json' });
+
+    const cancelled = await cancelTask(taskId, { fetchImpl: async () => response({
+        task: { id: taskId, status: 'cancelled' }, cancelRequested: false,
+    }) });
+    assert.equal(cancelled.task.status, 'cancelled');
+    assert.equal(cancelled.cancelRequested, false);
+    await assert.rejects(cancelTask('not-a-uuid', { fetchImpl: async () => assert.fail('invalid ID must not fetch') }), /taskId must be a UUID/);
+    await assert.rejects(cancelTask(taskId, { fetchImpl: async () => response({ error: { code: 'TASK_NOT_CANCELLABLE' } }, 409) }),
+        { code: 'TASK_NOT_CANCELLABLE', status: 409 });
+    await assert.rejects(cancelTask(taskId, { fetchImpl: async () => response({
+        task: { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', status: 'cancelled' }, cancelRequested: false,
+    }) }), /INVALID_TASK_CANCELLATION_RESPONSE/);
+});
 
 test('图像目录只保留纯 DTO 的可生成 image 条目，并过滤 edit-only 条目且标记 local mock', async () => {
     const models = await getImageTaskCatalog({
         fetchImpl: async () => response({ models: [
             { logicalModelId: 'edit-only', displayName: '编辑', mediaType: 'image', operations: ['image.edit'] },
             { logicalModelId: 'local-mock-image', displayName: 'Local Image', mediaType: 'image', operations: ['image.generate'], secret: 'nope' },
-            { logicalModelId: 'second-image', displayName: '第二模型', mediaType: 'image', operations: ['image.generate', 'image.edit'] },
+            { logicalModelId: 'second-image', displayName: '第二模型', mediaType: 'image', operations: ['image.generate', 'image.edit'], qualityTiers: ['1k', '2k'] },
+            { logicalModelId: 'bad-tiers-image', displayName: '非法档位', mediaType: 'image', operations: ['image.generate'], qualityTiers: ['8k'] },
         ] }),
     });
-    assert.deepEqual(models.map((model) => model.logicalModelId), ['local-mock-image', 'second-image']);
+    assert.deepEqual(models.map((model) => model.logicalModelId), ['local-mock-image', 'second-image', 'bad-tiers-image']);
     assert.equal(models[0].displayName, 'Local Image (Mock)');
-    assert.deepEqual(Object.keys(models[1]), ['logicalModelId', 'displayName', 'mediaType', 'operations', 'studioModeIds']);
+    assert.deepEqual(Object.keys(models[1]), ['logicalModelId', 'displayName', 'mediaType', 'operations', 'studioModeIds', 'supportsImageEdit', 'qualityTiers']);
+    // 参考图槽位只在服务端声明了 `image.edit` 的模型下出现：客户端不猜能力。
+    assert.equal(models[0].supportsImageEdit, false);
+    assert.equal(models[1].supportsImageEdit, true);
+    // 目录没声明档位 → 保守只给 1K；多给会让用户选中一个路由必然拒绝的档位。
+    assert.deepEqual(models[0].qualityTiers, ['1k']);
+    assert.deepEqual(models[1].qualityTiers, ['1k', '2k']);
+    // 声明里混进契约外值 → 整条声明不可用并降级为 1K，而不是「过滤掉 8k 留下 1k」那种半信半疑。
+    assert.deepEqual(models[2].qualityTiers, ['1k']);
+});
+
+const priceContext = { modelId: 'local-mock-image', taskType: 'image.generate', modelVersion: 2,
+    pricingVersion: 'price-v1', currencyUnit: 'credit_tenths' };
+
+test('图片价格 DTO 保留显式零价，错误或版本错配显示不可用', async () => {
+    const card = { logicalModelId: priceContext.modelId, displayName: 'Image', mediaType: 'image',
+        operations: ['image.generate'], catalogVersion: 2 };
+    const read = async pricing => (await getImageTaskCatalog({ fetchImpl: async () => response({ models: [{ ...card, pricing }] }) }))[0].pricing;
+    assert.deepEqual(await read({ ...priceContext, kind: 'per_image', unitCreditTenths: '0', config: 'hidden' }),
+        { ...priceContext, kind: 'per_image', unitCreditTenths: '0' });
+    assert.deepEqual(await read({ ...priceContext, kind: 'by_resolution' }), { ...priceContext, kind: 'by_resolution' });
+    for (const pricing of [null, { ...priceContext, modelVersion: 1, kind: 'by_resolution' },
+        { ...priceContext, kind: 'per_image', unitCreditTenths: 0 }]) {
+        assert.deepEqual(await read(pricing), { kind: 'unavailable' });
+    }
+    assert.equal(formatImageCredits('0'), '0');
+    assert.equal(formatImageCredits('90071992547409931'), '9007199254740993.1');
+});
+
+test('图片估价只发计价参数，和提交共用尺寸规则，拒绝不匹配的返回', async () => {
+    const args = { logicalModelId: priceContext.modelId, modelVersion: 2, aspectRatio: '1:1', qualityTier: '1k' };
+    const estimate = { ...priceContext, estimatedCreditTenths: '2' };
+    assert.deepEqual(await getImagePriceEstimate({ ...args, prompt: 'private', imageAssetId: assetId,
+        fetchImpl: async (url, options) => {
+            const parsed = new URL(url, 'http://localhost');
+            assert.equal(parsed.pathname, '/api/catalog/image-price-estimate');
+            assert.deepEqual(Object.fromEntries(parsed.searchParams), { modelId: args.logicalModelId,
+                taskType: 'image.generate', aspectRatio: '1:1', qualityTier: '1k', size: '1024x1024', outputCount: '1' });
+            assert.equal(options.method, 'GET');
+            assert.equal(options.cache, 'no-store');
+            assert.equal(options.credentials, 'same-origin');
+            return response({ estimate: { ...estimate, config: 'hidden' } });
+        } }), estimate);
+    await assert.rejects(getImagePriceEstimate({ ...args, modelVersion: 3,
+        fetchImpl: async () => response({ estimate }) }), { code: 'INVALID_IMAGE_PRICE_ESTIMATE' });
+});
+
+test('Studio 切换模型立即废弃旧估价，忽略迟到响应并阻止未估价提交', async () => {
+    const next = { ...priceContext, modelId: 'second-image' };
+    const catalog = [{ ...imageCatalog[0], logicalModelId: priceContext.modelId,
+        pricing: { ...priceContext, kind: 'per_image', unitCreditTenths: '2' } },
+    { ...imageCatalog[0], logicalModelId: next.modelId, pricing: { ...next, kind: 'by_resolution' } }];
+    const harness = studioHarness('ImageStudio', { catalog, runPriceTimers: true });
+    await harness.settle();
+    harness.enterPrompt();
+    assert.equal(harness.action().props.disabled, true);
+    assert.equal(harness.estimates.length, 1);
+    const modelButton = harness.nodes(node => node.type === 'button' && Array.isArray(node.props.children)
+        && node.props.children[0]?.props?.children === catalog[0].displayName)[0];
+    modelButton.props.onClick({ stopPropagation() {} });
+    harness.render();
+    const selector = harness.nodes(node => node.type?.name === 'CatalogModelSelect')[0];
+    const options = harness.nodes(node => node.type === 'PromptMenuItem', selector.type(selector.props));
+    assert.match(options[0].props.description, /0\.2 credit\/张/);
+    assert.match(options[1].props.description, /按分辨率计费/);
+    assert.equal(options[0].props.selected, true);
+    options[1].props.onClick();
+    harness.render();
+    assert.equal(harness.estimates[0].options.signal.aborted, true);
+    harness.estimates[0].resolve({ ...priceContext, estimatedCreditTenths: '2' });
+    await harness.settle();
+    await harness.action().props.onClick();
+    assert.equal(harness.submissions.length, 0);
+    harness.estimates[1].resolve({ ...next, estimatedCreditTenths: '7' });
+    await harness.settle();
+    assert.equal(harness.action().props.disabled, false);
+    assert.ok(harness.nodes(node => node.props.children === '预计 0.7 credit').length);
+});
+
+test('Studio 估价失败和价格换版均阻止生成，刷新后允许显示显式零价', async () => {
+    const card = { ...imageCatalog[0], logicalModelId: priceContext.modelId,
+        pricing: { ...priceContext, kind: 'per_image', unitCreditTenths: '2' } };
+    const harness = studioHarness('ImageStudio', { catalog: [card], runPriceTimers: true });
+    await harness.settle();
+    harness.enterPrompt();
+    const status = () => harness.nodes(node => node.props.id === harness.action().props['aria-describedby'])[0].props.children;
+    const retry = () => harness.nodes(node => node.type === 'button' && node.props.children === '刷新估价')[0].props.onClick();
+    harness.estimates[0].reject(new Error('network'));
+    await harness.settle();
+    assert.equal(status(), '价格暂不可用');
+    assert.equal(harness.action().props.disabled, true);
+    retry();
+    harness.render();
+    assert.equal(status(), '正在获取估价…');
+    const next = { ...priceContext, pricingVersion: 'price-v2' };
+    harness.estimates[1].resolve({ ...next, estimatedCreditTenths: '0' });
+    await harness.settle();
+    assert.equal(harness.action().props.disabled, true);
+    assert.equal(harness.requests.length, 2, '价格换版自动刷新目录');
+    harness.requests[1].resolve([{ ...card, pricing: { ...next, kind: 'per_image', unitCreditTenths: '0' } }]);
+    await harness.settle();
+    harness.estimates.at(-1).resolve({ ...next, estimatedCreditTenths: '0' });
+    await harness.settle();
+    assert.equal(status(), '预计 0 credit');
+    assert.equal(harness.action().props.disabled, false);
+});
+
+test('Studio 单次提交后展示实际计价并同步同一模型的新价签和估价', async () => {
+    const card = { ...imageCatalog[0], logicalModelId: priceContext.modelId,
+        pricing: { ...priceContext, kind: 'per_image', unitCreditTenths: '2' } };
+    const next = { ...priceContext, pricingVersion: 'price-v2' };
+    const harness = studioHarness('ImageStudio', { catalog: [card], runPriceTimers: true, acceptedCreditTenths: '7' });
+    await harness.settle();
+    harness.enterPrompt();
+    harness.estimates[0].resolve({ ...priceContext, estimatedCreditTenths: '2' });
+    await harness.settle();
+    await harness.action().props.onClick();
+    await harness.settle();
+    assert.equal(harness.submissions.length, 1);
+    assert.equal(harness.alerts.length, 0);
+    assert.ok(harness.nodes(node => node.props.children === '上一笔任务计价 0.7 credit').length);
+    assert.equal(harness.requests.length, 2);
+    harness.requests[1].resolve([{ ...card, pricing: { ...next, kind: 'per_image', unitCreditTenths: '7' } }]);
+    await harness.settle();
+    harness.estimates.at(-1).resolve({ ...next, estimatedCreditTenths: '7' });
+    await harness.settle();
+    assert.ok(harness.nodes(node => node.props.children === '预计 0.7 credit').length);
+    const button = harness.nodes(node => node.type === 'button' && node.props['aria-expanded'] === false
+        && node.props.children[0]?.props?.children === card.displayName)[0];
+    button.props.onClick({ stopPropagation() {} });
+    harness.render();
+    const selector = harness.nodes(node => node.type?.name === 'CatalogModelSelect')[0];
+    assert.equal(harness.nodes(node => node.type === 'PromptMenuItem', selector.type(selector.props))[0].props.description, '0.7 credit/张');
+});
+
+test('图片 Studio 将 402 余额不足同时显示为本地化内联提示和通知', async () => {
+    for (const [locale, message] of [
+        ['zh', '余额不足，无法生成图片。'],
+        ['en', 'Not enough credits to generate an image.'],
+    ]) {
+        for (const useHostNotification of [true, false]) {
+            const notifications = [];
+            const requests = [];
+            const harness = studioHarness('ImageStudio', {
+                catalog: imageCatalog,
+                props: { locale, ...(useHostNotification ? { onGenerationError: (text) => notifications.push(text) } : {}) },
+                submitImage: (input) => createImageTask({
+                    ...input,
+                    idempotencyKey: 'valid-test-key',
+                    fetchImpl: async (url, options) => {
+                        requests.push([url, options.method]);
+                        return response({ error: { code: 'CREDIT_INSUFFICIENT' } }, 402);
+                    },
+                }),
+            });
+            await harness.settle();
+            harness.enterPrompt();
+            await harness.action().props.onClick();
+            await harness.settle();
+            assert.deepEqual(requests, [['/api/tasks', 'POST']]);
+            assert.deepEqual(notifications, useHostNotification ? [message] : []);
+            assert.deepEqual(harness.alerts, useHostNotification ? [] : [message]);
+            const inlineAlerts = harness.nodes((node) => node.props.role === 'alert');
+            assert.deepEqual(inlineAlerts.map((node) => node.props.children[0]), [message]);
+            assert.equal(harness.action().props.disabled, false);
+        }
+    }
+});
+
+test('图片 Studio 用双语提示显示已受理任务的失败终态', async () => {
+    for (const [locale, message] of [
+        ['zh', '图片生成失败，请稍后重试。'],
+        ['en', 'The image could not be generated. Please try again later.'],
+    ]) {
+        for (const useHostNotification of [true, false]) {
+            const notifications = [];
+            const requests = [];
+            const task = { id: taskId, status: 'failed', errorCode: 'INVALID_REQUEST' };
+            const fetchImpl = async (url, options) => {
+                requests.push([url, options.method]);
+                return options.method === 'POST'
+                    ? response({ task: { id: taskId, status: 'queued' }, credit: { tenths: '2' } }, 201)
+                    : response({ task });
+            };
+            const harness = studioHarness('ImageStudio', {
+                catalog: imageCatalog,
+                props: { locale, ...(useHostNotification ? { onGenerationError: (text) => notifications.push(text) } : {}) },
+                submitImage: (input) => createImageTask({ ...input, idempotencyKey: 'valid-test-key', fetchImpl }),
+                pollImage: (id, options) => waitForImageTask(id, { ...options, fetchImpl }),
+            });
+            await harness.settle();
+            harness.enterPrompt();
+            await harness.action().props.onClick();
+            await harness.settle();
+            assert.deepEqual(requests, [['/api/tasks', 'POST'], [`/api/tasks/${taskId}`, 'GET']]);
+            assert.deepEqual(notifications, useHostNotification ? [message] : []);
+            assert.deepEqual(harness.alerts, useHostNotification ? [] : [message]);
+            assert.deepEqual(harness.nodes((node) => node.props.role === 'alert').map((node) => node.props.children[0]), [message]);
+            assert.equal(harness.action().props.disabled, false);
+        }
+    }
+});
+
+test('图片提交只回显服务端返回的合法计价，含零价', async () => {
+    const task = { id: taskId };
+    const args = { logicalModelId: 'local-mock-image', prompt: 'test', qualityTier: '1k', outputCount: 1, idempotencyKey: 'valid-test-key' };
+    for (const tenths of ['0', '7', 7, undefined]) {
+        const result = await createImageTask({ ...args, fetchImpl: async () => response({ task, credit: { tenths } }) });
+        assert.deepEqual(result, typeof tenths === 'string' ? { ...task, acceptedCreditTenths: tenths } : task);
+    }
 });
 
 test('视频目录只保留 video.generate DTO，并标记 local mock', async () => {
@@ -151,14 +423,16 @@ test('视频目录只保留 video.generate DTO，并标记 local mock', async ()
         fetchImpl: async (url) => {
             assert.equal(url, '/api/catalog/models?media=video');
             return response({ models: [
-                { logicalModelId: 'local-mock-video', displayName: 'Local Video', mediaType: 'video', operations: ['video.generate'] },
-                { logicalModelId: 'image-only', displayName: 'Image', mediaType: 'image', operations: ['image.generate'] },
+        { logicalModelId: 'local-mock-video', displayName: 'Local Video', mediaType: 'video', operations: ['video.generate'], capabilityTemplate: null, parameterSchemaVersion: 1 },
+        { logicalModelId: 'image-only', displayName: 'Image', mediaType: 'image', operations: ['image.generate'] },
             ] });
         },
     });
     assert.deepEqual(models.map((model) => model.logicalModelId), ['local-mock-video']);
     assert.equal(models[0].displayName, 'Local Video (Mock)');
-    assert.deepEqual(Object.keys(models[0]), ['logicalModelId', 'displayName', 'mediaType', 'operations', 'studioModeIds']);
+    assert.deepEqual(Object.keys(models[0]), ['logicalModelId', 'displayName', 'mediaType', 'operations', 'studioModeIds', 'capabilityTemplate', 'parameterSchemaVersion']);
+    assert.equal(models[0].capabilityTemplate, null);
+    assert.equal(models[0].parameterSchemaVersion, 1);
 });
 
 test('视频目录拒绝重复 logicalModelId 和非生成模型', async () => {
@@ -182,6 +456,23 @@ test('VideoStudio 文生视频只使用公共目录 logicalModelId 和 createVid
     assert.match(source, /fps: Number\(taskFps\)/);
     assert.doesNotMatch(source, /generateVideo\(/);
     assert.match(source, /disabled=\{generating \|\| mediaUploading \|\| videoTaskCatalogLoading/);
+    assert.match(source, /parameterSchemaVersion === 1/);
+    assert.match(source, /capabilityTemplate === null/);
+    assert.match(source, /setVideoTaskModelId\(\(current\) => \{/);
+    assert.match(source, /videoCatalogInitializedRef\.current/);
+    assert.match(source, /return null;/);
+    assert.match(source, /models\[0\]\.logicalModelId/);
+});
+
+test('VideoStudio 超时保留任务 ID，并把回查与重新提交明确区分', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const source = await readFile(new URL('../packages/studio/src/components/VideoStudio.jsx', import.meta.url), 'utf8');
+    assert.match(source, /const \[timedOutTaskId, setTimedOutTaskId\] = useState\(null\)/);
+    assert.match(source, /e\?\.code === "TASK_POLL_TIMEOUT"/);
+    assert.match(source, /e\.taskId \|\| null/);
+    assert.match(source, /打开资产页回查/);
+    assert.match(source, /重新提交生成/);
+    assert.match(source, /Submit a new generation/);
 });
 
 test('getImageTaskModel 对指定目录外 ID 不回退到第一项', async () => {
@@ -202,6 +493,42 @@ test('图像目录重复 logicalModelId 拒绝，空目录保持空而不回退'
     ] }) }), []);
 });
 
+test('带参考图时改为 image.edit，payload 恰好七个键（服务端按封闭字段集校验）', async () => {
+    const REFERENCE_ASSET_ID = '0f0f0f0f-1111-4111-8111-222222222222';
+    let call;
+    await createImageTask({
+        logicalModelId: 'local-mock-image',
+        outputCount: 1,
+        prompt: 'keep the texture',
+        aspectRatio: '1:1',
+        qualityTier: '1k',
+        imageAssetId: REFERENCE_ASSET_ID,
+        idempotencyKey: 'studio_edit_key_123',
+        fetchImpl: async (...args) => { call = args; return response({ task: { id: taskId, status: 'queued' } }); },
+    });
+    const body = JSON.parse(call[1].body);
+    assert.equal(body.taskType, 'image.edit');
+    // 服务端要求 `Object.keys(payload).length === IMAGE_EDIT_KEYS.length`，
+    // 少一个或多一个都是 400：这里逐个钉死，避免以后加字段时只在服务端报错。
+    assert.deepEqual(Object.keys(body.payload).sort(), [
+        'aspectRatio', 'imageAssetId', 'logicalModelId', 'outputCount', 'prompt', 'qualityTier', 'size',
+    ]);
+    assert.equal(body.payload.imageAssetId, REFERENCE_ASSET_ID);
+    assert.equal(body.payload.size, '1024x1024');
+});
+
+test('imageAssetId 不是资产 id 时在 fetch 前拒绝，不冒充图生图', async () => {
+    let called = 0;
+    const base = {
+        logicalModelId: 'local-mock-image', outputCount: 1, prompt: 'x', aspectRatio: '1:1', qualityTier: '1k',
+        fetchImpl: async () => { called++; return response({ task: { id: taskId } }); },
+    };
+    for (const imageAssetId of ['not-a-uuid', '', 'https://cdn.example.test/a.png', null, 42]) {
+        await assert.rejects(createImageTask({ ...base, imageAssetId }), TypeError);
+    }
+    assert.equal(called, 0);
+});
+
 test('createImageTask sends same-origin request, idempotency, and exact task payload', async () => {
     let call;
     const task = { id: taskId, status: 'queued' };
@@ -210,6 +537,7 @@ test('createImageTask sends same-origin request, idempotency, and exact task pay
         outputCount: 1,
         prompt: '  a blue bird  ',
         aspectRatio: '16:9',
+        qualityTier: '2k',
         idempotencyKey: 'studio_test_key_123',
         fetchImpl: async (...args) => {
             call = args;
@@ -227,10 +555,45 @@ test('createImageTask sends same-origin request, idempotency, and exact task pay
             logicalModelId: 'local-mock-image',
             prompt: 'a blue bird',
             aspectRatio: '16:9',
-            size: '1536x864',
+            qualityTier: '2k',
+            // 16:9 + 2K = 长边 2048、短边对齐 16。旧实现写死 1536x864，
+            // 与服务端 `sizeForPreset` 不一致，提交会 400。
+            size: '2048x1152',
             outputCount: 1,
         },
     });
+});
+
+test('自定义尺寸与 auto 尺寸按各自规则出 size，且非法组合在 fetch 前拒绝', async () => {
+    const sent = [];
+    const fetchImpl = async (url, options) => {
+        sent.push(JSON.parse(options.body).payload);
+        return response({ task: { id: taskId } });
+    };
+    const base = { logicalModelId: 'local-mock-image', outputCount: 1, prompt: 'p', idempotencyKey: 'size-test-key' };
+
+    await createImageTask({ ...base, aspectRatio: 'custom', qualityTier: '1k', size: '1152x864', fetchImpl });
+    assert.equal(sent[0].size, '1152x864');
+    assert.equal(sent[0].aspectRatio, 'custom');
+
+    await createImageTask({ ...base, aspectRatio: 'auto', qualityTier: '1k', fetchImpl });
+    assert.equal(sent[1].size, '1024x1024');
+
+    // 每一条都必须抛错且不发请求：档位缺失、档位非法、自定义尺寸越界/非整数、
+    // preset 尺寸与「比例×档位」不一致、auto 传了别的尺寸。
+    for (const invalid of [
+        { aspectRatio: '1:1' },
+        { aspectRatio: '1:1', qualityTier: '8k' },
+        { aspectRatio: 'custom', qualityTier: '1k', size: '100x100' },
+        { aspectRatio: 'custom', qualityTier: '1k', size: '4096x4096x3' },
+        { aspectRatio: 'custom', qualityTier: '1k' },
+        { aspectRatio: '16:9', qualityTier: '1k', size: '1536x864' },
+        { aspectRatio: 'auto', qualityTier: '1k', size: '2048x2048' },
+        { aspectRatio: '3:2', qualityTier: '1k' },
+    ]) {
+        await assert.rejects(createImageTask({ ...base, idempotencyKey: 'size-test-key', fetchImpl, ...invalid }), TypeError);
+    }
+    assert.equal(sent.length, 2);
 });
 
 test('图片与视频客户端的非法参数在 fetch 前拒绝，不补默认值', async () => {
@@ -238,8 +601,14 @@ test('图片与视频客户端的非法参数在 fetch 前拒绝，不补默认�
     const common = { logicalModelId: 'test-model', prompt: 'synthetic', idempotencyKey: 'parameter-test-key',
         fetchImpl: async () => { calls++; return response({ task: { id: taskId } }); } };
     const invalid = [undefined, null, 0, -1, 1.5, '1', true, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1];
+    // 档位显式给对，否则每条都会因「缺 qualityTier」抛错——断言看起来仍然通过，
+    // 但测的已经不是它想测的字段了。
+    const imageCommon = { ...common, qualityTier: '1k' };
     for (const outputCount of [...invalid, 2, Number.MAX_SAFE_INTEGER]) {
-        await assert.rejects(createImageTask({ ...common, outputCount }), TypeError);
+        await assert.rejects(createImageTask({ ...imageCommon, outputCount }), TypeError);
+    }
+    for (const qualityTier of [undefined, null, '', '1K', '8k', '2K']) {
+        await assert.rejects(createImageTask({ ...common, outputCount: 1, qualityTier }), TypeError);
     }
     for (const key of ['durationMs', 'fps']) {
         for (const value of invalid) {
@@ -247,11 +616,11 @@ test('图片与视频客户端的非法参数在 fetch 前拒绝，不补默认�
         }
     }
     for (const logicalModelId of [undefined, '', 'Invalid Model', 'a']) {
-        await assert.rejects(createImageTask({ ...common, outputCount: 1, logicalModelId }), TypeError);
+        await assert.rejects(createImageTask({ ...imageCommon, outputCount: 1, logicalModelId }), TypeError);
         await assert.rejects(createVideoTask({ ...common, durationMs: 1000, fps: 1, logicalModelId }), TypeError);
     }
     for (const prompt of [undefined, '', '   ', 'x'.repeat(4097)]) {
-        await assert.rejects(createImageTask({ ...common, outputCount: 1, prompt }), TypeError);
+        await assert.rejects(createImageTask({ ...imageCommon, outputCount: 1, prompt }), TypeError);
         await assert.rejects(createVideoTask({ ...common, durationMs: 1000, fps: 1, prompt }), TypeError);
     }
     assert.equal(calls, 0);
@@ -272,6 +641,24 @@ test('视频客户端只提交显式毫秒和精确帧率，并透传幂等键�
         payload: { logicalModelId: 'local-mock-video', prompt: 'synthetic', durationMs: 1000, fps: 1 } });
 });
 
+test('视频客户端对未接入的 I2V/V2V 模式与参考媒体在请求前明确拒绝', async () => {
+    let calls = 0;
+    const base = { logicalModelId: 'local-mock-video', prompt: 'synthetic', durationMs: 1000, fps: 1,
+        fetchImpl: async () => { calls++; return response({ task: { id: taskId } }); } };
+    for (const unsupported of [
+        { mode: 'i2v', imageUrls: ['https://assets.test/reference.png'] },
+        { mode: 'v2v', videoUrls: ['https://assets.test/reference.mp4'] },
+        { audioUrls: ['https://assets.test/reference.wav'] },
+    ]) {
+        await assert.rejects(createVideoTask({ ...base, ...unsupported }), (error) => {
+            assert.equal(error.code, 'VIDEO_TASK_OPTIONS_UNSUPPORTED');
+            assert.match(error.message, /text-to-video/);
+            return true;
+        });
+    }
+    assert.equal(calls, 0);
+});
+
 test('视频任务轮询只接受拥有的 video 结果 URL', async () => {
     const states = [
         { task: { id: taskId, status: 'running' } },
@@ -288,6 +675,66 @@ test('视频任务轮询只接受拥有的 video 结果 URL', async () => {
         sleep: async () => {},
     });
     assert.equal(result.result.resultUrl, 'https://cdn.example.test/video.mp4');
+});
+
+test('视频等待的默认上限按视频给足，不再沿用生图的 2 分钟', async () => {
+    // 复现现场：视频生成 3 分钟以上才出结果。若默认仍走 waitForMediaTask 的 120s，
+    // 这个用例会在第 3 次轮询处抛 TASK_POLL_TIMEOUT（任务其实还在正常跑）。
+    let clock = 0;
+    let polls = 0;
+    const result = await waitForVideoTask(taskId, {
+        fetchImpl: async () => {
+            polls += 1;
+            return response(clock < 300000
+                ? { task: { id: taskId, status: 'running' } }
+                : { task: { id: taskId, status: 'succeeded', result: { mediaType: 'video', resultUrl: 'https://cdn.example.test/video.mp4' } } });
+        },
+        pollIntervalMs: 1000,
+        now: () => clock,
+        sleep: async () => { clock += 60000; },
+    });
+    assert.equal(VIDEO_POLL_TIMEOUT_MS, 900000);
+    assert.ok(polls >= 6, `轮询应持续到 5 分钟以后，实际只轮询了 ${polls} 次`);
+    assert.equal(result.status, 'succeeded');
+});
+
+test('任务一直排队没被领取时给出可识别错误，而不是等满总超时', async () => {
+    // 现场复现：Worker 因为路由谓词不匹配从未领取任务，界面却在 queued 上干等十几分钟。
+    let clock = 0;
+    await assert.rejects(waitForVideoTask(taskId, {
+        fetchImpl: async () => response({ task: { id: taskId, status: 'queued' } }),
+        pollIntervalMs: 1000,
+        now: () => clock,
+        sleep: async () => { clock += 10000; },
+    }), (error) => {
+        assert.equal(error.code, 'TASK_NOT_DISPATCHED');
+        assert.equal(error.taskId, taskId);
+        assert.ok(error.queuedMs >= DEFAULT_QUEUED_STALL_MS, `queuedMs=${error.queuedMs}`);
+        return true;
+    });
+    // 判定窗口远小于视频总超时：不能让"没派发"伪装成"在生成"。
+    assert.ok(DEFAULT_QUEUED_STALL_MS < VIDEO_POLL_TIMEOUT_MS);
+});
+
+test('已被领取（running）的任务不会被排队规则误判', async () => {
+    let clock = 0;
+    await assert.rejects(waitForVideoTask(taskId, {
+        fetchImpl: async () => response({ task: { id: taskId, status: 'running' } }),
+        pollIntervalMs: 1000,
+        timeoutMs: 120000,
+        now: () => clock,
+        sleep: async () => { clock += 60000; },
+    }), { code: 'TASK_POLL_TIMEOUT' });
+});
+
+test('两个 Studio 的"未派发"文案在两种语言里都存在', () => {
+    for (const locale of ['zh', 'en']) {
+        for (const studio of ['videoStudio', 'imageStudio']) {
+            const copy = JSON.parse(readFileSync(new URL(`../packages/studio/src/messages/${locale}/${studio}.json`, import.meta.url), 'utf8'));
+            assert.equal(typeof copy.errors.taskNotDispatched, 'string', `${locale}/${studio}`);
+            assert.ok(copy.errors.taskNotDispatched.length > 20, `${locale}/${studio}`);
+        }
+    }
 });
 
 test('视频 Mock 成功但没有结果 URL 时明确拒绝展示', async () => {
@@ -336,6 +783,116 @@ test('ImageStudio 使用目录选择的 logicalModelId，显式单张，并不�
     assert.doesNotMatch(source, /setSelectedModelId\(data\.selectedModelId\)/);
 });
 
+test('ImageStudio 提交带目录声明的清晰度档位，并在自定义尺寸非法时拒绝生成', async () => {
+    const catalog = [{ ...imageCatalog[0], qualityTiers: ['1k', '2k'] }];
+    const harness = studioHarness('ImageStudio', { catalog });
+    await harness.settle();
+    harness.enterPrompt();
+    await harness.action().props.onClick();
+    assert.equal(harness.submissions.length, 1);
+    // 默认取目录声明的第一档，而不是前端硬编码的某一档。
+    assert.equal(harness.submissions[0].qualityTier, '1k');
+    assert.equal(harness.submissions[0].aspectRatio, '1:1');
+    assert.equal(Object.hasOwn(harness.submissions[0], 'size'), false);
+
+    const { readFile } = await import('node:fs/promises');
+    const source = await readFile(new URL('../packages/studio/src/components/ImageStudio.jsx', import.meta.url), 'utf8');
+    // 自定义尺寸越界必须在提交前拦下；档位与尺寸都必须进 body。
+    assert.match(source, /if \(isCustomSize && !customSizeValid\)/);
+    assert.match(source, /qualityTier: activeQualityTier/);
+    assert.match(source, /\.\.\.\(isCustomSize \? \{ size: customSize \} : \{\}\)/);
+    assert.match(source, /normalizeQualityTiers\(selectedCatalogModel\?\.qualityTiers\)/);
+});
+
+test('ImageStudio 取消请求失败可重试，202 不会中断任务轮询', async () => {
+    let rejectPoll;
+    const cancelCalls = [];
+    const harness = studioHarness('ImageStudio', {
+        catalog: imageCatalog,
+        pollImage: () => new Promise((resolve, reject) => { rejectPoll = reject; }),
+        cancelImage: async (id) => {
+            cancelCalls.push(id);
+            if (cancelCalls.length === 1) throw Object.assign(new Error('TASK_NOT_CANCELLABLE'), { code: 'TASK_NOT_CANCELLABLE', status: 409 });
+            return { task: { id, status: 'running' }, cancelRequested: true };
+        },
+    });
+    await harness.settle();
+    harness.enterPrompt();
+    const generation = harness.action().props.onClick();
+    await harness.settle();
+
+    const cancelButton = () => harness.nodes((node) => node.type === 'button' && node.props.children === '请求取消')[0];
+    assert.ok(cancelButton(), '受理任务拿到 task ID 后显示取消入口');
+    await cancelButton().props.onClick();
+    await harness.settle();
+    assert.equal(cancelCalls.length, 1);
+    assert.equal(cancelButton().props.disabled, false, '取消请求失败后允许显式重试');
+    assert.ok(harness.nodes((node) => node.props?.role === 'alert').some((node) => JSON.stringify(node.props.children).includes('取消请求失败')));
+
+    await cancelButton().props.onClick();
+    await harness.settle();
+    assert.deepEqual(cancelCalls, [taskId, taskId]);
+    assert.equal(cancelButton(), undefined, '202 之后隐藏入口，避免重复登记取消意图');
+    assert.ok(harness.nodes((node) => node.props?.role === 'status').some((node) => JSON.stringify(node.props.children).includes('取消请求已登记')));
+
+    rejectPoll(Object.assign(new Error('TASK_CANCELLED'), { code: 'TASK_CANCELLED', task: { id: taskId, status: 'cancelled' } }));
+    await generation;
+    await harness.settle();
+    assert.equal(harness.submissions.length, 1, '取消流程不得自动新建任务');
+    assert.ok(harness.nodes((node) => node.props?.role === 'alert').some((node) => JSON.stringify(node.props.children).includes('图片任务已取消')));
+});
+
+test('ImageStudio 收到立即取消响应后继续读取服务端取消终态', async () => {
+    let rejectPoll;
+    const harness = studioHarness('ImageStudio', {
+        catalog: imageCatalog,
+        pollImage: () => new Promise((resolve, reject) => { rejectPoll = reject; }),
+        cancelImage: async (id) => ({ task: { id, status: 'cancelled' }, cancelRequested: false }),
+    });
+    await harness.settle();
+    harness.enterPrompt();
+    const generation = harness.action().props.onClick();
+    await harness.settle();
+    const button = () => harness.nodes((node) => node.type === 'button' && node.props.children === '请求取消')[0];
+    await button().props.onClick();
+    await harness.settle();
+    assert.equal(button(), undefined);
+    assert.ok(harness.nodes((node) => node.props?.role === 'status').some((node) => JSON.stringify(node.props.children).includes('任务已在派发前取消')));
+    rejectPoll(Object.assign(new Error('TASK_CANCELLED'), { code: 'TASK_CANCELLED', task: { id: taskId, status: 'cancelled' } }));
+    await generation;
+    await harness.settle();
+    assert.equal(harness.submissions.length, 1);
+});
+
+test('ImageStudio 自定义宽高走 custom 比例，越界时禁用生成', async () => {
+    const harness = studioHarness('ImageStudio', { catalog: imageCatalog });
+    await harness.settle();
+    const arButton = harness.nodes((node) => node.type === 'button'
+        && Array.isArray(node.props?.children)
+        && node.props.children.some((child) => child?.type === 'PromptAspectRatioIcon'))[0];
+    arButton.props.onClick({ stopPropagation() {} });
+    harness.render();
+    const dropdown = () => harness.nodes((node) => typeof node.type === 'function' && node.type.name === 'ImageAspectRatioDropdown')[0];
+    assert.ok(dropdown(), '点开宽高比应渲染参数弹层，而不是把 custom 混进比例列表');
+
+    dropdown().props.onSelect('custom');
+    harness.render();
+    dropdown().props.onCustomWidth('800');
+    dropdown().props.onCustomHeight('600');
+    harness.render();
+    harness.enterPrompt();
+    assert.equal(Boolean(harness.action().props.disabled), false);
+    await harness.action().props.onClick();
+    assert.equal(harness.submissions[0].aspectRatio, 'custom');
+    assert.equal(harness.submissions[0].size, '800x600');
+    assert.equal(harness.submissions[0].qualityTier, '1k');
+
+    // 越界后按钮必须禁用：不能先发一个必然 400 的请求再解释。
+    dropdown().props.onCustomWidth('100');
+    harness.render();
+    assert.equal(Boolean(harness.action().props.disabled), true);
+});
+
 test('waitForImageTask polls only the owned task and returns URL-backed image result', async () => {
     const calls = [];
     const states = [
@@ -381,7 +938,7 @@ test('failed task exposes only its public error code', async () => {
 });
 
 const historyItem = {
-    id: taskId, assetId, resultUrl: `/api/assets/${assetId}/content`,
+    id: taskId, assetId, resultUrl: `/api/assets/${assetId}/content`, assetAvailable: true,
     logicalModelId: 'local-mock-image', prompt: '历史提示词', createdAt: '2026-11-21T00:00:00.000Z',
 };
 
@@ -418,7 +975,10 @@ test('账号历史拒绝身份错配、非法 DTO 和错误分页响应', async 
         { ...base, items: null }, { ...base, nextCursor: '' }, { ...base, nextCursor: 'same' },
         { ...base, nextCursor: undefined },
         ...[{ resultUrl: 'https://cdn.example.test/image.png' }, { assetId: taskId }, { createdAt: 'invalid' },
-            { logicalModelId: 1 }, { prompt: {} }].map((change) => ({ ...base, items: [{ ...historyItem, ...change }] })),
+            { logicalModelId: 1 }, { prompt: {} },
+            // 可用性是布尔契约：缺失、字符串或数字都不能被当成「可用」蒙混过去。
+            { assetAvailable: undefined }, { assetAvailable: 'true' }, { assetAvailable: 1 },
+        ].map((change) => ({ ...base, items: [{ ...historyItem, ...change }] })),
     ]) {
         await assert.rejects(getStudioHistory({ accountId: 'account-a', media: 'image', cursor: 'same',
             fetchImpl: async () => response(body) }), { code: 'INVALID_STUDIO_HISTORY_RESPONSE' });
@@ -442,6 +1002,33 @@ test('账号历史失败明确上抛，取消前后均不接受响应', async ()
     for (const status of [401, 403, 500]) {
         await assert.rejects(getStudioHistory({ accountId: 'account-a', media: 'image',
             fetchImpl: async () => response({ error: { code: 'HISTORY_UNAVAILABLE' } }, status) }), { code: 'HISTORY_UNAVAILABLE', status });
+    }
+});
+
+// 过期结果不能静默消失，也不能留一个能点出 404 的假缩略图：占位 + 无媒体元素 + 无下载入口。
+test('过期结果在画廊保留占位，且不再渲染媒体、预览与下载入口', async () => {
+    for (const name of ['ImageStudio', 'VideoStudio']) {
+        const expiredUrl = `/api/assets/${assetId}/content`;
+        const liveUrl = '/api/assets/cccccccc-cccc-4ccc-8ccc-cccccccccccc/content';
+        const harness = studioHarness(name, { props: {
+            accountId: null,
+            historyItems: [
+                { id: 'expired-item', url: expiredUrl, prompt: '过期提示词', assetAvailable: false },
+                { id: 'live-item', url: liveUrl, prompt: '可用提示词', assetAvailable: true },
+            ],
+        } });
+        const tree = harness.render();
+        const sources = harness.nodes((node) => node.type === 'img' || node.type === 'video', tree)
+            .map((node) => node.props?.src);
+        const placeholders = harness.nodes((node) => node.props?.['aria-label'] === '结果已过期，无法预览或下载', tree);
+        // 过期条目的地址一次都不能出现在媒体元素上：否则就是一张注定 404 的破图。
+        assert.equal(sources.includes(expiredUrl), false, `${name} 不得为过期条目渲染媒体元素`);
+        assert.equal(sources.includes(liveUrl), true, `${name} 仍为可用条目渲染媒体元素`);
+        assert.equal(placeholders.length, 1, `${name} 为过期条目渲染一个占位`);
+        // 下载入口只出现在可用条目上：过期条目的操作区整体不渲染。
+        assert.equal(harness.nodes((node) => node.props?.title === '下载', tree).length, 1, `${name} 不给过期条目留下下载入口`);
+        // 保留提示词，便于用户确认「这张图当时生成的是什么」。
+        assert.match(JSON.stringify(tree), /过期提示词/);
     }
 });
 
@@ -553,8 +1140,8 @@ test('历史 Hook 映射组件字段、分页去重、失败保留当前页并�
     harness.requests[0].resolve({ items: [historyItem], nextCursor: 'page-2' });
     await harness.settle();
     let result = harness.render();
-    assert.deepEqual(result.items, [{ id: taskId, assetId, url: historyItem.resultUrl, model: historyItem.logicalModelId,
-        prompt: historyItem.prompt, timestamp: historyItem.createdAt }]);
+    assert.deepEqual(result.items, [{ id: taskId, assetId, url: historyItem.resultUrl, assetAvailable: true,
+        model: historyItem.logicalModelId, prompt: historyItem.prompt, timestamp: historyItem.createdAt }]);
     const failedLoad = result.loadMore();
     assert.equal(harness.requests[0].options.signal.aborted, true);
     harness.requests[1].reject(new Error('分页失败'));
@@ -622,7 +1209,7 @@ test('历史 Hook 未登录不请求，媒体切换立即清空', async () => {
 });
 
 const imageCatalog = [{ logicalModelId: 'local-mock-image', displayName: '图片 Mock', mediaType: 'image', operations: ['image.generate'] }];
-const videoCatalog = [{ logicalModelId: 'local-mock-video', displayName: '视频 Mock', mediaType: 'video', operations: ['video.generate'] }];
+const videoCatalog = [{ logicalModelId: 'local-mock-video', displayName: '视频 Mock', mediaType: 'video', operations: ['video.generate'], capabilityTemplate: null, parameterSchemaVersion: 1 }];
 
 test('两个工作室在 StrictMode effect 清理重放后重新加载目录并允许提交', async () => {
     for (const [name, models] of [['ImageStudio', imageCatalog], ['VideoStudio', videoCatalog]]) {
@@ -676,7 +1263,7 @@ test('视频旧续写模式不应控制公共目录按钮、提示词及任务�
 test('公共目录模型可实际切换且提交对应 ID，图片目录指定 ID 失效仍可重新选择', async () => {
     for (const [name, models, props] of [
         ['ImageStudio', [...imageCatalog, { ...imageCatalog[0], logicalModelId: 'second-image' }], { taskModelId: 'removed-image' }],
-        ['VideoStudio', [...videoCatalog, { ...videoCatalog[0], logicalModelId: 'second-video' }], {}],
+        ['VideoStudio', [{ logicalModelId: 'minimax-h3-text-to-video', displayName: '首个视频', mediaType: 'video', operations: ['video.generate'], parameterSchemaVersion: 1, capabilityTemplate: null }, { logicalModelId: 'minimax-h3-text-to-video', displayName: '第二视频', mediaType: 'video', operations: ['video.generate'], parameterSchemaVersion: 1, capabilityTemplate: null }], {}],
     ]) {
         const harness = studioHarness(name, { catalog: models, props });
         await harness.settle();
@@ -843,9 +1430,9 @@ test('视频 Mock 工具栏展示固定 1 秒和 1 fps，旧草稿不能使弹�
 });
 
 test('视频非 Mock 参数交互精确提交毫秒和整数帧率，切换 Mock 后恢复固定限制', async () => {
-    const harness = studioHarness('VideoStudio', { catalog: [...videoCatalog, { ...videoCatalog[0], logicalModelId: 'test-video', displayName: '测试视频' }] });
+    const harness = studioHarness('VideoStudio', { catalog: [{ logicalModelId: 'minimax-h3-text-to-video', displayName: '测试视频', mediaType: 'video', operations: ['video.generate'], parameterSchemaVersion: 1, capabilityTemplate: null }, videoCatalog[0]] });
     await harness.settle();
-    selectVideoModel(harness, 'test-video');
+    selectVideoModel(harness, 'minimax-h3-text-to-video');
     assert.equal(videoParameterInput(harness, '时长').props.disabled, false);
     assert.equal(videoParameterInput(harness, '帧率').props.disabled, false);
     videoParameterInput(harness, '时长').props.onChange({ target: { value: '2.125' } });
@@ -864,7 +1451,7 @@ test('视频非 Mock 参数交互精确提交毫秒和整数帧率，切换 Mock
     harness.render();
     assert.equal(harness.submissions[1].durationMs, 1000);
     assert.equal(harness.submissions[1].fps, 1);
-    selectVideoModel(harness, 'test-video');
+    selectVideoModel(harness, 'minimax-h3-text-to-video');
     assert.equal(videoParameterInput(harness, '时长').props.value, '2.125');
     assert.equal(videoParameterInput(harness, '帧率').props.value, '30');
 });
@@ -922,13 +1509,12 @@ test('图片目录四态及重试始终位于 PromptComposer 内，不受图库�
     harness.render();
     harness.requests[2].resolve(imageCatalog);
     await harness.settle();
-    assert.equal(status().props['data-image-catalog-status'], 'loaded');
-    assert.equal(status().props.role, 'status');
-    assert.match(studioText(status()), /已加载 1 个文生图模型/);
+    assert.equal(status(), undefined);
+    assert.equal(retry(), undefined);
+    assert.doesNotMatch(studioText(panel()), /已加载 1 个文生图模型|Retry image models|重试加载图片模型/);
     assert.doesNotMatch(studioText(panel()), /PAINTTRACK_LOCAL_MOCK_ROUTING|NO_IMAGE_TASK_MODEL/);
-    assert.equal(retry().props.disabled, false);
     assert.equal(Boolean(harness.action().props.disabled), false);
-    assert.equal(harness.nodes((node) => node.props?.['data-image-catalog-status'] !== undefined).length, 1);
+    assert.equal(harness.nodes((node) => node.props?.['data-image-catalog-status'] !== undefined).length, 0);
     await harness.action().props.onClick();
     assert.equal(harness.submissions[0].logicalModelId, 'local-mock-image');
     assert.equal(harness.submissions[0].outputCount, 1);
@@ -963,39 +1549,27 @@ test('图片目录指定模型失效展示诊断，而不是误报空目录或�
     assert.equal(Boolean(harness.action().props.disabled), true);
 });
 
-test('视频目录加载、空态及错误码和刷新始终位于 PromptComposer 内，失败不造 Mock', async () => {
-    const harness = studioHarness('VideoStudio');
-    const panel = () => harness.nodes((node) => node.type === 'PromptComposer')[0];
-    const status = () => harness.nodes((node) => node.props?.['data-video-catalog-status'] !== undefined, panel())[0];
-    const refresh = () => harness.nodes((node) => node.type === 'button' && studioText(node) === '刷新视频模型', panel())[0];
-    assert.match(studioText(status()), /正在加载视频模型目录/);
-    assert.match(studioText(status()), /VIDEO_CATALOG_LOADING/);
-    assert.equal(refresh().props.disabled, true);
-    assert.equal(videoParameterInput(harness, '时长').props.disabled, true);
-    harness.requests[0].reject(Object.assign(new Error('加载失败'), { code: 'CATALOG_QUERY_FAILED' }));
-    await harness.settle();
-    assert.equal(status().props.role, 'alert');
-    assert.match(studioText(status()), /CATALOG_QUERY_FAILED/);
-    assert.equal(refresh().props.disabled, false);
-    harness.enterPrompt();
-    await harness.action().props.onClick();
-    assert.equal(harness.submissions.length, 0);
-    assert.doesNotMatch(studioText(panel()), /Mock 固定限制/);
-    refresh().props.onClick();
-    harness.render();
-    assert.equal(harness.requests.length, 2);
-    assert.match(studioText(status()), /VIDEO_CATALOG_LOADING/);
-    harness.requests[1].resolve([]);
-    await harness.settle();
-    assert.match(studioText(status()), /VIDEO_CATALOG_EMPTY/);
-    assert.equal(Boolean(harness.action().props.disabled), true);
-    refresh().props.onClick();
-    harness.render();
-    harness.requests[2].resolve(videoCatalog);
-    await harness.settle();
-    assert.match(studioText(status()), /已加载 1 个文生视频模型/);
-    assert.equal(refresh().props.disabled, false);
-    assert.equal(Boolean(harness.action().props.disabled), false);
+test('视频目录状态不占用 Composer 视图，但目录为空或失败时禁止提交且不造 Mock', async () => {
+    for (const failure of [false, true]) {
+        const harness = studioHarness('VideoStudio');
+        const panel = () => harness.nodes((node) => node.type === 'PromptComposer')[0];
+        const catalogStatus = () => harness.nodes((node) => node.props?.['data-video-catalog-status'] !== undefined).length;
+        assert.equal(catalogStatus(), 0);
+        assert.equal(videoParameterInput(harness, '时长').props.disabled, true);
+        if (failure) {
+            harness.requests[0].reject(Object.assign(new Error('加载失败'), { code: 'CATALOG_QUERY_FAILED' }));
+        } else {
+            harness.requests[0].resolve([]);
+        }
+        await harness.settle();
+        assert.equal(catalogStatus(), 0);
+        assert.doesNotMatch(studioText(panel()), /VIDEO_CATALOG_EMPTY|VIDEO_CATALOG_LOADING|CATALOG_QUERY_FAILED|刷新视频模型|PAINTTRACK_LOCAL_MOCK_ROUTING/);
+        assert.equal(Boolean(harness.action().props.disabled), true);
+        harness.enterPrompt();
+        await harness.action().props.onClick();
+        assert.equal(harness.submissions.length, 0);
+        assert.doesNotMatch(studioText(panel()), /Mock 固定限制/);
+    }
 });
 
 test('assetIdFromResultUrl only accepts archived asset content paths', () => {

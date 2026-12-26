@@ -93,6 +93,21 @@ test('worker processes and completes a claimed task', async () => {
     assert.deepEqual(pool.calls.map((call) => call.type), ['claim', 'complete']);
 });
 
+test('workflow tasks cannot use the generic Worker fallback to mark success', async () => {
+    const pool = createPool({ claimedTask: { ...task, payload: { _workflow: null } } });
+    await withQueueStubs(pool, async () => {
+        const worker = createWorker({
+            pool,
+            workerId: 'worker-a',
+            processTask: async () => ({ result: { kind: 'asset' } }),
+        });
+        assert.deepEqual(await worker.runOnce(), { status: 'failed', taskId: task.id });
+    });
+    assert.deepEqual(pool.calls.map((call) => call.type), ['claim', 'fail']);
+    assert.equal(pool.calls[1].args.errorMessage, 'WORKFLOW_OUTPUT_FINALIZER_REQUIRED');
+    assert.equal(pool.calls[1].args.terminal, true);
+});
+
 test('worker narrows the claim to an explicit task type only when configured', async () => {
     const scoped = createPool();
     await withQueueStubs(scoped, async () => {
@@ -579,4 +594,115 @@ test('a processor without an explicit result completes with an unspecified descr
         archive: 'not_configured',
         source: 'processor',
     });
+});
+
+// 本轮真实试跑的形态：处理器卡在落库段、不理会 abort 信号，
+// 任务于是停在 running，直到租约过期被自己重新领取，撞上护栏码把根因覆盖掉。
+// 下面几条守住"放弃必须留终态"这条线。
+test('a wedged processor leaves a terminal task instead of a permanent running row', async () => {
+    const pool = createPool({ heartbeatError: new Error('database unavailable') });
+    const abandoned = [];
+    await withQueueStubs(pool, async () => {
+        const worker = createWorker({
+            pool,
+            workerId: 'worker-a',
+            leaseSeconds: 1,
+            heartbeatIntervalMs: 2,
+            cancellationTimeoutMs: 5,
+            processTask: () => new Promise(() => {}),
+            abandonClaimedTask: async (args) => { abandoned.push(args); return true; },
+        });
+        assert.deepEqual(
+            await worker.runOnce(),
+            { status: 'cancellation-timeout', taskId: task.id, phase: 'processing' },
+        );
+    });
+    assert.deepEqual(abandoned, [{
+        taskId: task.id,
+        leaseToken: task.lease_token,
+        errorCode: 'WORKER_HEARTBEAT_LOST',
+    }]);
+    // 处理器不响应取消，所以不会有 failTask/completeTask 之类的收尾写入。
+    assert.deepEqual(pool.calls.map((call) => call.type), ['claim', 'heartbeat']);
+});
+
+test('execute timeout abandons a processor that never returns', async () => {
+    const pool = createPool();
+    const abandoned = [];
+    await withQueueStubs(pool, async () => {
+        const worker = createWorker({
+            pool,
+            workerId: 'worker-a',
+            leaseSeconds: 3,
+            heartbeatIntervalMs: 1000,
+            executeTimeoutMs: 5,
+            cancellationTimeoutMs: 5,
+            processTask: () => new Promise(() => {}),
+            abandonClaimedTask: async (args) => { abandoned.push(args); return true; },
+        });
+        assert.equal((await worker.runOnce()).status, 'cancellation-timeout');
+    });
+    assert.equal(abandoned.length, 1);
+    assert.equal(abandoned[0].errorCode, 'WORKER_EXECUTE_TIMEOUT');
+});
+
+test('execute timeout settles once when the processor responds to abort', async () => {
+    const pool = createPool();
+    const abandoned = [];
+    await withQueueStubs(pool, async () => {
+        const worker = createWorker({
+            pool, workerId: 'worker-a', leaseSeconds: 3, heartbeatIntervalMs: 1000,
+            executeTimeoutMs: 5, cancellationTimeoutMs: 100,
+            processTask: (_task, { signal }) => new Promise((resolve) => {
+                signal.addEventListener('abort', () => resolve({}), { once: true });
+            }),
+            abandonClaimedTask: async (args) => { abandoned.push(args); return { status: 'failed' }; },
+        });
+        assert.equal((await worker.runOnce()).status, 'execute-timeout');
+    });
+    assert.equal(abandoned.length, 1);
+    assert.equal(abandoned[0].errorCode, 'WORKER_EXECUTE_TIMEOUT');
+});
+
+test('lease loss never rewrites the task even when the processor is wedged', async () => {
+    const pool = createPool({ heartbeatError: new TaskQueueError('LEASE_LOST', 'Task lease is no longer valid') });
+    let abandonCalls = 0;
+    await withQueueStubs(pool, async () => {
+        const worker = createWorker({
+            pool,
+            workerId: 'worker-a',
+            leaseSeconds: 1,
+            heartbeatIntervalMs: 2,
+            cancellationTimeoutMs: 5,
+            processTask: () => new Promise(() => {}),
+            abandonClaimedTask: async () => { abandonCalls += 1; return true; },
+        });
+        assert.equal((await worker.runOnce()).status, 'cancellation-timeout');
+    });
+    // 租约已经被别人接管：写入权不在本 Worker，绝不能覆盖别人的状态。
+    assert.equal(abandonCalls, 0);
+});
+
+test('a failed or skipped abandonment never blocks the worker from stopping', async () => {
+    for (const abandonClaimedTask of [
+        async () => { throw new Error('abandon pool unavailable'); },
+        async () => false,
+    ]) {
+        const pool = createPool({ heartbeatError: new Error('database unavailable') });
+        await withQueueStubs(pool, async () => {
+            const worker = createWorker({
+                pool,
+                workerId: 'worker-a',
+                leaseSeconds: 1,
+                heartbeatIntervalMs: 2,
+                cancellationTimeoutMs: 5,
+                processTask: () => new Promise(() => {}),
+                abandonClaimedTask,
+            });
+            assert.deepEqual(
+                await worker.runOnce(),
+                { status: 'cancellation-timeout', taskId: task.id, phase: 'processing' },
+            );
+        });
+    }
 });

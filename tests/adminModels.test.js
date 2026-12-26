@@ -86,13 +86,13 @@ function readyState(data = apiData(), overrides = {}) {
   };
 }
 
-function viewHarness(initialState) {
+function viewHarness(initialState, gateway = null) {
   const { AdminModelsView } = load({ react: React });
   let state = initialState;
   const setState = next => { state = typeof next === 'function' ? next(state) : next; };
   return {
     render() {
-      const tree = AdminModelsView({ state, setState });
+      const tree = AdminModelsView({ state, setState, gateway });
       return { tree, html: renderToStaticMarkup(tree) };
     },
     click(label, at = 0) {
@@ -130,6 +130,11 @@ function lifecycleHarness(gateway) {
         writes += 1;
         slots[slot] = typeof next === 'function' ? next(slots[slot]) : next;
       }];
+    },
+    useRef(initial) {
+      const slot = index++;
+      if (!(slot in slots)) slots[slot] = { current: initial };
+      return slots[slot];
     },
     useEffect(run, dependencies) {
       const slot = index++;
@@ -237,19 +242,152 @@ test('启停只更换对应模型内存状态，读回初始化恢复，不改�
   assert.deepEqual(await adapter.loadAdminModels(), initial);
 });
 
-test('真实 API 模型页显示只读目录、详情和安全字段，不显示 Mock 写入口', () => {
+test('真实 API 模型页显示目录、详情和安全字段，不出现 Mock 写入口', () => {
   const ui = viewHarness(readyState());
   const initial = ui.render().html;
   assert.match(initial, /标准图像模型/);
   assert.match(initial, /image\.standard\.v1/);
   assert.match(initial, /视频模型/);
-  assert.doesNotMatch(initial, /Mock|演示添加|启用模型|禁用模型|保存/);
+  assert.doesNotMatch(initial, /Mock|演示添加|保存/);
+  // 服务端未声明启停能力时不得出现启停入口，页面保持只读。
+  assert.equal(elements(ui.render().tree, element => element.type === 'button' && ['启用', '停用'].includes(buttonText(element))).length, 0);
+  assert.match(initial, /未声明启停能力/);
   ui.click('查看详情');
   assert.equal(ui.state.selectedId, 'image.standard.v1');
   const detail = renderToStaticMarkup(elements(ui.render().tree, element => element.type === 'aside')[0]);
   assert.match(detail, /标准图像模型|image\.standard\.v1|image\.generate|image-default/);
   ui.click('关闭详情');
   assert.equal(ui.state.selectedId, null);
+});
+
+const togglePk = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+function previewDto(overrides = {}) {
+  return {
+    modelPk: togglePk, logicalModelId: 'image.standard.v1', displayName: '标准图像模型', enabled: true,
+    catalogVersion: 3, availabilityVersion: 8, nextEnabled: false, routeAvailable: true, effect: 'stops_new_catalog_visibility',
+    canEnable: true, ...overrides,
+  };
+}
+function toggleGateway(overrides = {}) {
+  const calls = { preview: [], toggle: [], stepUp: [] };
+  return {
+    calls,
+    async previewToggle(modelPk) {
+      calls.preview.push(modelPk);
+      if (overrides.preview) return overrides.preview(modelPk, calls.preview.length);
+      return previewDto();
+    },
+    async toggle(input) {
+      calls.toggle.push(input);
+      if (overrides.toggle) return overrides.toggle(input);
+      return { modelPk: input.modelPk, enabled: input.enabled, catalogVersion: 3, availabilityVersion: input.expectedVersion + 1,
+        auditEventId: 'audit-event-1', requestId: 'request-toggle-1', replayed: false };
+    },
+    async stepUp(code) {
+      calls.stepUp.push(code);
+      if (overrides.stepUp) return overrides.stepUp(code);
+      return { status: 'verified' };
+    },
+  };
+}
+function panelButton(ui, label) {
+  return elements(ui.render().tree, element => element.type === 'button' && renderToStaticMarkup(element).includes(label))[0];
+}
+function submitPanel(ui, marker) {
+  const form = elements(ui.render().tree, element => element.type === 'form')
+    .find(element => renderToStaticMarkup(element).includes(marker));
+  assert.ok(form, marker);
+  form.props.onSubmit({ preventDefault() {} });
+}
+
+test('启停入口按服务端能力声明渲染，启用与停用两行各自对应动作', () => {
+  const ui = viewHarness(readyState(apiData({ toggleAvailable: true })));
+  const actions = elements(ui.render().tree, element => element.type === 'button' && ['启用', '停用'].includes(buttonText(element)));
+  assert.deepEqual(actions.map(buttonText), ['停用', '启用']);
+  assert.match(ui.render().html, /启停入口已由服务端声明为可用/);
+});
+
+test('启停先预览再提交：无理由不可提交，成功后按服务端返回版本就地更新该行', async () => {
+  const gateway = toggleGateway();
+  const ui = viewHarness(readyState(apiData({ toggleAvailable: true })), gateway);
+  ui.click('停用');
+  assert.equal(ui.state.toggle.stage, 'loading');
+  await tick();
+  assert.equal(ui.state.toggle.stage, 'ready');
+  assert.deepEqual(gateway.calls.preview, [togglePk]);
+  const html = ui.render().html;
+  assert.match(html, /停用模型 · 确认/);
+  assert.match(html, /当前状态 \/ 启停版本/);
+  assert.match(html, /既有任务、已记录的路由快照与已开始的 Provider 调用不受影响/);
+  assert.equal(panelButton(ui, '确认停用').props.disabled, true);
+  assert.match(ui.render().html, /请填写变更理由/);
+
+  ui.change('textarea', 0, '  上游持续 5xx，临时下线  ');
+  assert.equal(ui.state.toggle.reason, '  上游持续 5xx，临时下线  ');
+  assert.equal(panelButton(ui, '确认停用').props.disabled, false);
+  ui.click('确认停用');
+  assert.equal(ui.state.toggle.stage, 'sending');
+  await tick();
+  assert.equal(ui.state.toggle.stage, 'done');
+  assert.equal(gateway.calls.toggle.length, 1);
+  const sent = gateway.calls.toggle[0];
+  assert.deepEqual({ ...sent, idempotencyKey: undefined }, {
+    modelPk: togglePk, enabled: false, expectedVersion: 8, reason: '上游持续 5xx，临时下线', idempotencyKey: undefined,
+  });
+  assert.match(sent.idempotencyKey, /^[A-Za-z0-9_-]{22,128}$/);
+  assert.equal(ui.state.data.models[0].enabled, false);
+  assert.equal(ui.state.data.models[0].catalogVersion, 3);
+  assert.equal(ui.state.data.models[1].enabled, false);
+  const done = ui.render().html;
+  assert.match(done, /路由配置版本仍为 v3，启停版本为 v9/);
+  assert.match(done, /audit-event-1/);
+  assert.doesNotMatch(done, /幂等重放/);
+});
+
+test('版本冲突与主路由缺失都拒绝提交，冲突时不改动列表状态', async () => {
+  const conflict = toggleGateway({ toggle: async () => {
+    const error = new Error('ADMIN_MODEL_VERSION_CONFLICT');
+    error.code = 'ADMIN_MODEL_VERSION_CONFLICT';
+    error.status = 409;
+    throw error;
+  } });
+  const ui = viewHarness(readyState(apiData({ toggleAvailable: true })), conflict);
+  ui.click('停用');
+  await tick();
+  ui.change('textarea', 0, '维护');
+  ui.click('确认停用');
+  await tick();
+  assert.equal(ui.state.toggle.stage, 'failed');
+  assert.match(ui.render().html, /目录版本已变化，本次未写入/);
+  assert.equal(ui.state.data.models[0].enabled, true);
+  assert.equal(ui.state.data.models[0].catalogVersion, 3);
+
+  const blocked = toggleGateway({ preview: async () => previewDto({ enabled: false, nextEnabled: true, routeAvailable: false, canEnable: false, effect: 'adds_to_catalog_if_route_valid' }) });
+  const enabling = viewHarness(readyState(apiData({ toggleAvailable: true })), blocked);
+  enabling.click('启用');
+  await tick();
+  assert.match(enabling.render().html, /没有可用的主路由（需启用且校验通过的主绑定），无法启用/);
+  enabling.change('textarea', 0, '恢复上线');
+  assert.equal(panelButton(enabling, '确认启用').props.disabled, true);
+  assert.equal(blocked.calls.toggle.length, 0);
+});
+
+test('step-up 已取消：服务端若返回 STEP_UP_REQUIRED 也只走失败态，不再就地补验', async () => {
+  const gateway = toggleGateway({ preview: async () => {
+    const error = new Error('STEP_UP_REQUIRED');
+    error.code = 'STEP_UP_REQUIRED';
+    error.status = 403;
+    throw error;
+  } });
+  const ui = viewHarness(readyState(apiData({ toggleAvailable: true })), gateway);
+  ui.click('停用');
+  await tick();
+  assert.equal(ui.state.toggle.stage, 'failed');
+  // 页面不得再出现 6 位动态码输入，也不得调用 step-up 端点——这是"取消"的界面侧门禁。
+  const codeInput = elements(ui.render().tree, element => element.type === 'input' && element.props.inputMode === 'numeric')[0];
+  assert.equal(codeInput, undefined);
+  assert.equal(gateway.calls.stepUp.length, 0);
+  assert.match(ui.render().html, /启停未能完成/);
 });
 
 test('应用筛选保留筛选条件并清空分页游标，分页按钮追踪 cursors 和 page', () => {
@@ -341,4 +479,72 @@ test('401/403 模型读取错误提示管理员登录与 MFA', async () => {
     assert.match(html, /管理员登录与 MFA/);
     assert.doesNotMatch(html, /拒绝原因不应展示|标准图像模型/);
   }
+});
+
+function previewBody(overrides = {}) {
+  return { ok: true, data: {
+    modelPk: togglePk, logicalModelId: 'image.standard.v1', displayName: '标准图像模型', enabled: true,
+    catalogVersion: 3, availabilityVersion: 8, nextEnabled: false, routeAvailable: true, effect: 'stops_new_catalog_visibility',
+    existingTaskSnapshotsChanged: false, canEnable: true, ...overrides,
+  } };
+}
+
+test('启停 transport 固定 GET/POST 语义、幂等键头与稳定错误码，不回传服务端文案', async () => {
+  const calls = [];
+  const signal = { aborted: false };
+  const okFetcher = body => async (url, options) => { calls.push({ url, options }); return { ok: true, json: async () => body }; };
+  const preview = await adapter.previewAdminModelToggle(togglePk, { fetcher: okFetcher(previewBody()), signal });
+  assert.equal(calls[0].url, `/api/admin/models/toggle?modelPk=${togglePk}`);
+  assert.deepEqual(calls[0].options, { method: 'GET', credentials: 'same-origin', cache: 'no-store', signal, redirect: 'error' });
+  assert.deepEqual(preview, {
+    modelPk: togglePk, logicalModelId: 'image.standard.v1', displayName: '标准图像模型', enabled: true,
+    catalogVersion: 3, availabilityVersion: 8, nextEnabled: false, routeAvailable: true, effect: 'stops_new_catalog_visibility', canEnable: true,
+  });
+
+  calls.length = 0;
+  const key = 'k'.repeat(24);
+  const input = { modelPk: togglePk, enabled: false, expectedVersion: 3, reason: '维护', idempotencyKey: key };
+  const done = await adapter.submitAdminModelToggle(input, {
+    fetcher: okFetcher({ ok: true, data: { modelId: togglePk, enabled: false, catalogVersion: 3, availabilityVersion: 4, auditEventId: 'audit-1', requestId: 'request-1', replayed: false } }),
+    signal,
+  });
+  assert.equal(calls[0].url, '/api/admin/models/toggle');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[0].options.credentials, 'same-origin');
+  assert.equal(calls[0].options.headers['idempotency-key'], key);
+  assert.equal(calls[0].options.headers['content-type'], 'application/json');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { modelPk: togglePk, enabled: false, expectedVersion: 3, reason: '维护' });
+  assert.deepEqual(done, { modelPk: togglePk, enabled: false, catalogVersion: 3, availabilityVersion: 4, auditEventId: 'audit-1', requestId: 'request-1', replayed: false });
+
+  calls.length = 0;
+  assert.deepEqual(await adapter.verifyAdminStepUp('123456', { fetcher: okFetcher({ status: 'verified' }), signal }), { status: 'verified' });
+  assert.equal(calls[0].url, '/api/auth/mfa/step-up/verify');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { code: '123456' });
+
+  // 服务端只回稳定 code：不得把正文 message 或异常原文带到界面。
+  const rejecting = (status, body) => async () => (body === undefined
+    ? { ok: false, status, json: async () => { throw new Error('原始异常'); } }
+    : { ok: false, status, json: async () => body });
+  await assert.rejects(adapter.submitAdminModelToggle(input, { fetcher: rejecting(409, { error: { code: 'ADMIN_MODEL_VERSION_CONFLICT', message: '内部 SQL 片段' } }) }),
+    error => error.code === 'ADMIN_MODEL_VERSION_CONFLICT' && error.status === 409 && error.message === 'ADMIN_MODEL_VERSION_CONFLICT');
+  await assert.rejects(adapter.previewAdminModelToggle(togglePk, { fetcher: rejecting(503) }),
+    error => error.code === 'ADMIN_MODEL_TOGGLE_UNAVAILABLE' && error.status === 503);
+  await assert.rejects(adapter.verifyAdminStepUp('123456', { fetcher: rejecting(429, {}) }), error => error.code === 'MFA_UNAVAILABLE' && error.status === 429);
+  await assert.rejects(adapter.verifyAdminStepUp('12ab56', { fetcher: async () => { throw new Error('不应调用'); } }), { message: 'ADMIN_MODELS_DATA_INVALID' });
+});
+
+test('启停 transport 拒绝自相矛盾的预览 DTO，不把可疑数据当作可提交依据', async () => {
+  const cases = [
+    ['nextEnabled 与 enabled 不互补', { nextEnabled: true }],
+    ['未知 effect', { effect: 'deletes_rows' }],
+    ['宣称改动历史快照', { existingTaskSnapshotsChanged: true }],
+    ['canEnable 非布尔', { canEnable: 'yes' }],
+    ['缺显示名', { displayName: '  ' }],
+  ];
+  for (const [label, overrides] of cases) {
+    await assert.rejects(adapter.previewAdminModelToggle(togglePk, { fetcher: async () => ({ ok: true, json: async () => previewBody(overrides) }) }),
+      { message: 'ADMIN_MODELS_DATA_INVALID' }, label);
+  }
+  await assert.rejects(adapter.submitAdminModelToggle({ modelPk: togglePk, enabled: false, expectedVersion: 0, reason: '维护', idempotencyKey: 'k'.repeat(24) },
+    { fetcher: async () => { throw new Error('不应调用'); } }), { message: 'ADMIN_MODELS_DATA_INVALID' });
 });

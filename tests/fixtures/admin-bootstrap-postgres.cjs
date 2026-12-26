@@ -44,6 +44,8 @@ async function checkAdminBootstrap(pool, runtimePool, owner, bootstrapUrl, runti
         },
     };
     const rollbackService = createAdminBootstrapService({ database: rollbackDatabase, auditSink: sink });
+    // 必须精确看到注入错误本身：若库里已存在 admin，这里会先抛 ADMIN_ALREADY_INITIALIZED，
+    // 说明夹具前置条件被破坏（其它 fixture 遗留了 admin），而不是回滚路径通过。
     await assert.rejects(rollbackService.initialize({ email: rollbackEmail, password }), /synthetic bootstrap commit failure/);
     assert.equal((await owner.query('SELECT count(*)::int AS count FROM users WHERE email=$1', [rollbackEmail])).rows[0].count, 0);
     record('管理员插入提交前失败真实回滚且无半成品用户', 'passed');
